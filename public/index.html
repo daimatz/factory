@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Factory</title>
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <aside>
+      <a class="brand" href="/">▦ <strong>factory</strong></a>
+      <div class="project">
+        <span class="caption">PROJECT</span>
+        <h2 id="project">読み込み中</h2>
+        <span class="pill" id="connection">接続中</span>
+      </div>
+      <nav>
+        <button class="nav active" data-page="tickets">チケット</button
+        ><button class="nav" data-page="environment">VM 環境</button
+        ><button class="nav" data-page="settings">リポジトリ設定</button>
+      </nav>
+      <div class="aside-bottom">
+        <span class="caption">PROJECT CONTROL</span
+        ><button id="toggle-project" class="secondary">一時停止</button>
+        <p id="discord">Discord 未接続</p>
+        <small id="last-sync"></small>
+      </div>
+    </aside>
+    <main>
+      <header>
+        <div>
+          <span class="caption">SOFTWARE FACTORY</span>
+          <h1 id="heading">チケット</h1>
+          <p id="subtitle">Issue から設計、実装、マージまで。</p>
+        </div>
+        <div class="actions">
+          <button id="sync" class="secondary">同期</button
+          ><button id="new-ticket">＋ 新しい依頼</button>
+        </div>
+      </header>
+      <div id="notice" role="status" hidden></div>
+      <section id="tickets-page">
+        <div id="stats" class="stats"></div>
+        <div class="toolbar">
+          <input
+            id="search"
+            aria-label="チケット検索"
+            placeholder="タイトル・Issue 番号で検索"
+          /><select id="repo-filter" aria-label="リポジトリ">
+            <option value="">すべてのリポジトリ</option></select
+          ><select id="state-filter" aria-label="状態">
+            <option value="open">進行中・未着手</option>
+            <option value="all">すべて</option>
+            <option value="approval">承認待ち</option>
+            <option value="blocked">確認が必要</option>
+            <option value="closed">完了・取消</option>
+          </select>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Issue</th>
+                <th>依頼</th>
+                <th>工程</th>
+                <th>更新</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody id="tickets"></tbody>
+          </table>
+        </div>
+        <div id="empty" class="empty" hidden>
+          <span>◇</span>
+          <h2>まだチケットがありません</h2>
+          <p>新しい依頼を登録するか、既存の GitHub Issue を指定してください。</p>
+          <button id="import-ticket" class="secondary">既存 Issue から開始</button>
+        </div>
+        <div id="pending"></div>
+      </section>
+      <section id="detail-page" hidden>
+        <button id="back" class="back">← チケット一覧</button>
+        <div id="detail"></div>
+      </section>
+      <section id="environment-page" hidden>
+        <div class="panel">
+          <h2>VM の開発環境</h2>
+          <p>環境定義と実機の状態、最後のバックアップを確認します。</p>
+          <div id="environment"></div>
+          <p class="muted">
+            環境の構築・更新は VM 上で <code>factory env apply</code> を実行してください。
+          </p>
+        </div>
+      </section>
+      <section id="settings-page" hidden>
+        <div class="panel">
+          <h2>開発手順とマージ条件</h2>
+          <label>リポジトリ<select id="settings-repo"></select></label>
+          <p class="muted">
+            変更は次の Task に適用します。実行中の Task は停止後に再開して設定を採用できます。
+          </p>
+          <textarea
+            id="config-editor"
+            spellcheck="false"
+            aria-label="リポジトリ設定 YAML"
+            rows="24"
+          ></textarea
+          ><button id="save-config">設定を保存</button>
+        </div>
+      </section>
+    </main>
+    <dialog id="create-dialog">
+      <form id="create-form">
+        <div class="dialog-heading">
+          <h2>新しい開発依頼</h2>
+          <button type="button" id="close-dialog" class="icon" aria-label="閉じる">×</button>
+        </div>
+        <p>依頼は GitHub Issue として作成されます。</p>
+        <label>リポジトリ<select name="repo" id="create-repo" required></select></label
+        ><label
+          >タイトル<input
+            name="title"
+            required
+            maxlength="240"
+            placeholder="ユーザー一覧に検索を追加" /></label
+        ><label
+          >依頼内容・受け入れ条件<textarea
+            name="body"
+            rows="7"
+            placeholder="目的、期待する動作、制約を記入してください"
+          ></textarea></label
+        ><label
+          >お名前<input name="actor" id="actor" required placeholder="操作記録に残す名前" /></label
+        ><button type="submit">Issue を作成して開始</button
+        ><button type="button" id="import-dialog" class="secondary">既存 Issue を使う</button>
+      </form>
+    </dialog>
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>
