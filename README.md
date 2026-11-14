@@ -1,22 +1,126 @@
-# factory
+# Factory
 
-Discord と Web UI から開発を依頼し、設計書作成、設計 PR と AI レビュー、人間の設計承認、実装、実装 PR と AI レビュー、条件付き自動マージまでを進めるソフトウェア開発基盤。
+一つのプロジェクト専用 VM で動く Software Factory。Discord / Web UI から依頼を受け、GitHub Issues をチケットとして、設計 PR、人間の設計承認、実装 PR、検証、AI レビュー、条件付きマージまで進めます。同じプロジェクトの複数リポジトリを登録できます。
 
-チケット管理には GitHub Issues を使う。Discord／Web UI からの依頼は Issue として登録し、既存 Issue の指定や `factory:requested` ラベルからも開始できる。設計 PR と実装 PR を Issue に紐付け、実装のマージ後に完了する。
+```mermaid
+flowchart LR
+  D[Discord / Web UI / GitHub] --> I[GitHub Issue]
+  I --> P[設計 PR・AI レビュー]
+  P --> H[人間の設計承認・マージ]
+  H --> C[実装 PR・ビルド・テスト]
+  C --> R[AI レビュー・修正]
+  R --> A[人間の承認 / 自動マージ判定]
+  A --> F[マージ・Issue 完了]
+```
 
-一つのプロジェクトに一台の専用 VM を用意して Factory をインストールする。setup で関連する GitHub リポジトリを指定すると clone され、同じプロジェクトの複数 repo を読んで作業できる。
+TypeScript / Node.js、SQLite、Fastify、discord.js で実装しています。AI は Codex CLI または外部コマンドを利用します。Docker は必須ではありません。初期版のワーカー数は VM 全体で 1 です。承認待ちの間は別の Task を処理します。
 
-VM には必要なパッケージやツールを追加しながら使う。その変更を環境定義と構築スクリプトに残し、新しい VM で開発環境を再構築できるようにする。Issue に紐付く実行状態や未 push の成果物は VM 外のバックアップから引き継ぐ。
+## インストール
 
-現在は機能設計段階。以下のコマンドは予定する利用方法を示す。
+Linux VM に Node.js **24 以上**、npm、Git を用意してください。サービスユーザーで Codex CLI のインストールと認証も済ませます。外部コマンドを使う場合は [AI 設定](docs/configuration.md#ai) を参照してください。
 
 ```sh
-# プロジェクト専用 VM に Factory をインストールした後
-factory setup --project example --repo example/web --repo example/api
-factory doctor
+git clone https://github.com/daimatz/factory.git
+cd factory
+npm ci
+npm run build
+npm install --global .
+factory --help
+```
+
+## セットアップと起動
+
+GitHub App または PAT と、Discord Bot の接続情報を用意します。必要な設定は [接続・設定リファレンス](docs/configuration.md) に記載しています。
+
+```sh
+export FACTORY_ROOT="$HOME/factory-data"
+mkdir -p "$FACTORY_ROOT"
+# GITHUB_TOKEN と DISCORD_BOT_TOKEN を設定する
+install -m 600 /dev/null "$FACTORY_ROOT/secrets.env"
+${EDITOR:-vi} "$FACTORY_ROOT/secrets.env"
+
+factory setup --project example \
+  --repo example/web --repo example/api \
+  --application DISCORD_APPLICATION_ID \
+  --guild DISCORD_GUILD_ID --channel DISCORD_CHANNEL_ID
+
+# 自動検出された install/build/test/lint と必須検証を確認する
+${EDITOR:-vi} "$FACTORY_ROOT/config/repositories/web.yaml"
+${EDITOR:-vi} "$FACTORY_ROOT/config/repositories/api.yaml"
+factory doctor --verify
 factory serve
 ```
 
-起動後は Discord または Web UI から対象 repo と依頼を指定する。初期版では利用者別の権限管理やログイン連携を設けず、人間による設計承認と実装のレビュー・マージ条件を扱う。
+`http://localhost:8080` に Web UI が起動し、Discord Bot が Gateway に接続します。リモート VM には `ssh -L 8080:127.0.0.1:8080 factory@your-vm` で接続できます。Web UI にログイン・利用者別の権限管理はありません。公開範囲は VM のネットワーク設定で管理してください。
 
-- [全体機能設計](docs/functional-design.md)
+接続情報なしで設定と UI を確認するには、`factory setup --project demo --no-connect --no-discord` と `factory serve` を実行します。外部サービスを使う処理には接続情報が必要です。
+
+setup は再実行でき、既存の repo 設定と環境定義は上書きしません。`--root /path` または `FACTORY_ROOT` でデータ保存先を変更できます。
+
+## 依頼からマージまで
+
+1. Web UI の「新しい依頼」、Discord の `/factory new repo:web request:利用手順を追加`、または `@Factory web 利用手順を追加` で依頼します。GitHub Issue を作成して Task を開始します。
+2. 既存の Issue には `factory:requested` ラベルを付けるか、`/factory start issue:web#42`、Web UI の「既存 Issue から開始」を使います。同じ Issue は同じ Task に対応します。
+3. Factory がコードと登録 repo を調査して設計 PR を作り、AI レビューします。質問には Task スレッドの `/factory reply`、Bot へのメンション、Web UI、Issue コメントから回答します。
+4. 設計 PR を読み、Discord / Web UI の「この版を承認」、または GitHub の人間の APPROVED レビューで承認します。設計がマージされるまで実装は始まりません。
+5. 実装 PR を作り、設定済みコマンドと AI レビューを実行します。検証・レビュー・CI の失敗には回数制限付きで修正を試みます。設計変更が必要なら設計へ戻ります。
+6. 実装 PR を承認するか、明示的に有効にした自動マージの条件を満たすとマージします。GitHub の必須レビュー・チェックも必要です。設計マージでは Issue を閉じず、実装完了時に閉じます。
+
+承認は Issue の入力内容と PR の SHA に結び付けます。要件、PR、基準ブランチ、環境の変更は対応する承認・レビュー・検証を再評価します。古い Discord ボタンは適用できません。
+
+自動マージは既定で **無効** です。有効化しても、初期版は許可された Markdown / txt / rst の通常ファイルに限定します。差分量、リスク、受け入れ条件、最新の検証、GitHub 側の基準ブランチ最新化の必須設定を確認します。認証、CI、依存関係、設計書、実行ファイル、シンボリックリンクなどは自動承認しません。
+
+## VM の変更・復元
+
+構築手順は `config/bootstrap/`、ツールの版・環境プロファイルは `config/environment.yaml` に保存します。
+
+```sh
+factory pause
+# 構築スクリプトと environment.yaml を編集する
+factory env apply
+factory env status
+factory doctor --verify
+factory resume
+
+# Debian/Ubuntu の導入済みパッケージを固定版の手順に保存する場合
+factory env capture
+# 生成した手順、配布元、追加ランタイムの構築方法を確認する
+factory env apply
+
+# VM 外の保存先へバックアップする
+factory backup --output /mnt/backups/factory.tar.gz
+```
+
+バックアップには設定、SQLite の整合したスナップショット、未 push commit と未 commit・未追跡の作業ファイルを含めます。認証情報や依存関係のキャッシュなどは除外します。バックアップ後は停止状態を維持します。
+
+新しい VM に Node.js / Git / Factory を用意し、旧 VM の Factory を停止してから復元します。
+
+```sh
+factory --root /srv/factory restore /mnt/backups/factory.tar.gz
+# secrets.env、secrets/、AI の認証を別途復元する
+factory --root /srv/factory setup --restore
+factory --root /srv/factory env apply
+factory --root /srv/factory doctor --verify
+factory --root /srv/factory serve
+# 確認後、プロジェクトと個別 Task をそれぞれ再開する
+```
+
+復元直後は自動実行せず、以前の VM の検証結果と実装承認を失効させます。固定版が取得できなければ構築は失敗します。任意の手変更を完全に自動再現する機能ではないため、追加設定・ランタイム・配布元も構築手順に残してください。[運用・復旧手順](docs/operations.md) を参照してください。
+
+## 開発・検証
+
+```sh
+npm ci
+npm run check
+npm test
+npm run build
+npx playwright install chromium
+npm run test:ui
+```
+
+テストではローカルの bare Git repo、GitHub の代替実装、決定的な AI コマンドを使い、実際の clone・commit・push・merge を検証します。実際の GitHub、Discord、AI 認証を使う試験は別途必要です。
+
+- [機能設計](docs/functional-design.md)
+- [接続・設定リファレンス](docs/configuration.md)
+- [運用・復旧手順](docs/operations.md)
+- [実装と検証の範囲](docs/implementation.md)
