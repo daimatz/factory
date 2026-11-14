@@ -1,0 +1,10 @@
+node_modules/
+dist/
+coverage/
+.env
+secrets.env
+*.sqlite*
+*.log
+.factory-test/
+test-results/
+playwright-report/
