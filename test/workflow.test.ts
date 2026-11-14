@@ -1,0 +1,394 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { writeFile, readFile } from 'node:fs/promises';
+import { fixture, advance, approve, result } from './helpers.js';
+import { issueInputHash } from '../src/service.js';
+import { repoSchema } from '../src/config.js';
+
+test('Issue → 設計 PR → 人間承認 → 実装 PR → 検証・レビュー → マージを実際の git で通す', async (t) => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const task = await f.service.start('web#1');
+  assert.equal((await f.service.start(task.issue.html_url)).id, task.id);
+  let current = await advance(f, task.id, 'awaiting_design_approval');
+  assert.equal(f.agent.calls.length, 2);
+  assert.ok(!f.github.createdBodies[0]!.includes('Closes'));
+  assert.equal(f.github.issueValue.state, 'open');
+  await f.engine.step(current, new AbortController().signal);
+  assert.equal(f.store.task(task.id).state, 'awaiting_design_approval');
+  assert.ok(!f.agent.calls.some((c) => c.phase === 'implementation'));
+  await approve(f, current);
+  current = await advance(f, task.id, 'awaiting_implementation_approval');
+  assert.ok(current.design.mergedSha);
+  assert.ok(current.verification?.passed);
+  assert.equal(f.github.issueValue.state, 'open');
+  assert.match(f.github.createdBodies[1]!, /Closes acme\/web#1/);
+  await approve(f, current);
+  await advance(f, task.id, 'completed');
+  await f.service.syncProgress(task.id);
+  assert.equal(f.github.issueValue.state, 'closed');
+  assert.equal(f.github.mergeCalls.length, 2);
+  assert.equal(f.github.pullValues.length, 2);
+  assert.equal(f.github.reports.length, 2);
+  assert.ok(f.store.events(task.id).filter((e) => e.kind === 'approval').length === 2);
+});
+test('許可された README 変更は設計承認後、実装承認なしで自動マージする', async (t) => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const repo = f.config.value.repositories[0]!,
+    rc = await f.config.repoConfig(repo);
+  rc.merge.auto.enabled = true;
+  await f.config.saveRepo(repo, rc);
+  const task = await f.service.start('web#1');
+  await approve(f, await advance(f, task.id, 'awaiting_design_approval'));
+  const current = await advance(f, task.id, 'completed');
+  assert.equal(current.implementation.approval, undefined);
+  assert.equal(f.github.mergeCalls.length, 2);
+});
+test('古い承認・PR 更新・Issue 変更は進行を止めて設計を再評価する', async (t) => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const task = await f.service.start('web#1'),
+    current = await advance(f, task.id, 'awaiting_design_approval');
+  await assert.rejects(
+    f.service.action(task.id, 'approve', {
+      actor: 'human',
+      sha: 'old',
+      inputHash: current.inputHash,
+    }),
+    /更新/,
+  );
+  f.github.issueValue.body = '新しい仕様です';
+  await assert.rejects(approve(f, current), /Issue が変更/);
+  assert.equal(f.store.task(task.id).state, 'designing');
+  assert.equal(f.github.mergeCalls.length, 0);
+  const revised = await advance(f, task.id, 'awaiting_design_approval');
+  await approve(f, revised);
+  const workspace = path.join(f.config.workspacesDir, revised.design.workspace);
+  await writeFile(
+    path.join(workspace, revised.config.design.directory, revised.id + '.md'),
+    '# Human edit\n' + '変更した設計内容。'.repeat(50),
+  );
+  await f.git.commit(workspace, 'human update');
+  await f.git.push(workspace, revised.design.branch);
+  await f.engine.step(f.store.task(task.id), new AbortController().signal);
+  assert.equal(f.store.task(task.id).state, 'design_reviewing');
+  assert.equal(f.store.task(task.id).design.approval, undefined);
+  assert.equal(f.github.mergeCalls.length, 0);
+});
+test('AI 実行中に取消した場合、古い結果を push しない', async (t) => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const task = await f.service.start('web#1');
+  await advance(f, task.id, 'designing');
+  f.agent.hook = async () => {
+    await f.service.action(task.id, 'cancel', { actor: 'human' });
+    return undefined;
+  };
+  await f.engine.tick();
+  assert.equal(f.store.task(task.id).state, 'cancelled');
+  assert.equal(f.github.pullValues.length, 0);
+  assert.equal(f.github.mergeCalls.length, 0);
+});
+test('Issue 作成の応答喪失と再送を照合し二重登録しない', async (t) => {
+  const f = await fixture();
+  t.after(() => f.close());
+  f.github.lostCreate = true;
+  const first = await f.service.create('web', '依頼', '本文', 'web:test', 'request1');
+  assert.ok(first.pending);
+  const second = await f.service.create('web', '依頼', '本文', 'web:test', 'request1');
+  assert.ok(second.task);
+  assert.equal(f.github.createdIssues, 1);
+  assert.equal(f.store.tasks().length, 1);
+  await f.service.reply(second.task.id, '補足', 'human', 'reply1');
+  await f.service.reply(second.task.id, '補足', 'human', 'reply1');
+  assert.equal(f.github.commentValues.filter((c) => c.key === 'reply:reply1').length, 1);
+});
+test('進捗コメント・ラベルを要件変更として取り込まない', async (t) => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const task = await f.service.start('web#1');
+  await f.service.syncProgress(task.id);
+  await f.service.refresh(task.id);
+  assert.equal(f.store.task(task.id).inputHash, task.inputHash);
+  assert.equal(f.store.task(task.id).generation, 0);
+  assert.equal(
+    issueInputHash(task.issue, []),
+    issueInputHash(
+      { ...task.issue, labels: [{ name: 'anything' }] },
+      [
+        {
+          id: 1,
+          body: '<!-- factory:internal:test --> message',
+          updated_at: '',
+          user: { login: 'factory' },
+        },
+      ],
+      [1],
+    ),
+  );
+});
+
+test('人間のコメント内の Factory マーカーを理由に要件を無視しない', async (t) => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const task = await f.service.start('web#1');
+  f.github.commentValues.push({
+    id: 99,
+    body: '追加要件 <!-- factory:internal:copied -->',
+    user: { login: 'human' },
+    updated_at: '',
+  });
+  const changed = await f.service.refresh(task.id);
+  assert.notEqual(changed.inputHash, task.inputHash);
+  assert.equal(changed.state, 'designing');
+});
+test('AI 指摘を同じ PR で修正する', async (t) => {
+  const f = await fixture();
+  t.after(() => f.close());
+  let first = true;
+  f.agent.hook = async (input) => {
+    if (input.review && first) {
+      first = false;
+      return {
+        ...result,
+        findings: [{ severity: 'high', file: 'README.md', line: 1, message: '要件が不足' }],
+      };
+    }
+    return undefined;
+  };
+  const task = await f.service.start('web#1');
+  const current = await advance(f, task.id, 'awaiting_design_approval');
+  assert.equal(current.design.iterations, 1);
+  assert.equal(f.github.pullValues.length, 1);
+  assert.equal(f.agent.calls.length, 4);
+});
+test('Issue の close は取消、reopen は確認待ちに戻す', async (t) => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const task = await f.service.start('web#1');
+  f.github.issueValue.state = 'closed';
+  assert.equal((await f.service.refresh(task.id)).state, 'cancelled');
+  f.github.issueValue.state = 'open';
+  assert.equal((await f.service.refresh(task.id)).state, 'paused');
+  await f.service.syncProgress(task.id);
+  assert.equal(f.github.issueValue.state, 'open');
+  await f.service.action(task.id, 'resume', { actor: 'human' });
+  assert.equal(f.store.task(task.id).state, 'designing');
+});
+test('GitHub の必須条件が不足している間は承認済みでもマージしない', async (t) => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const task = await f.service.start('web#1');
+  await approve(f, await advance(f, task.id, 'awaiting_design_approval'));
+  f.github.gateAllowed = false;
+  await f.engine.step(f.store.task(task.id), new AbortController().signal);
+  assert.equal(f.github.mergeCalls.length, 0);
+  assert.equal(f.store.task(task.id).state, 'design_merging');
+  assert.match(f.store.task(task.id).reason, /CI pending/);
+});
+test('予算上限は次の AI 実行を止める', async (t) => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const repo = f.config.value.repositories[0]!,
+    rc = await f.config.repoConfig(repo);
+  rc.limits.max_ai_cost_usd_per_task = 1;
+  await f.config.saveRepo(repo, rc);
+  const task = await f.service.start('web#1');
+  await advance(f, task.id, 'designing');
+  await f.engine.tick();
+  assert.equal(f.store.task(task.id).state, 'blocked');
+  assert.match(f.store.task(task.id).reason, /予算/);
+  assert.equal(f.agent.calls.length, 0);
+});
+
+test('検証コマンドの失敗を修正し、成功後にレビューする', async (t) => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const repo = f.config.value.repositories[0]!,
+    rc = await f.config.repoConfig(repo),
+    flag = path.join(f.dir, 'first-test-failed');
+  rc.commands.test.argv = [
+    process.execPath,
+    '-e',
+    `const fs=require('node:fs');if(!fs.existsSync(${JSON.stringify(flag)})){fs.writeFileSync(${JSON.stringify(flag)},'1');process.exit(1)}`,
+  ];
+  await f.config.saveRepo(repo, rc);
+  const task = await f.service.start('web#1');
+  await approve(f, await advance(f, task.id, 'awaiting_design_approval'));
+  const current = await advance(f, task.id, 'awaiting_implementation_approval');
+  assert.equal(current.implementation.iterations, 1);
+  assert.equal(current.verification?.passed, true);
+  assert.equal(f.github.pullValues.length, 2);
+  assert.ok(f.store.runs(task.id).some((r) => r.kind === 'verification' && r.status === 'failed'));
+});
+
+test('実装中の設計変更は改訂設計と再承認を経て、新しい実装 clone で続行する', async (t) => {
+  const f = await fixture();
+  t.after(() => f.close());
+  let changed = false;
+  f.agent.hook = async (input) => {
+    if (input.phase === 'implementation' && !input.review && !changed) {
+      changed = true;
+      return {
+        ...result,
+        design_changed: true,
+        summary: '新しい要件を設計に反映する必要があります',
+      };
+    }
+    return undefined;
+  };
+  const task = await f.service.start('web#1');
+  await approve(f, await advance(f, task.id, 'awaiting_design_approval'));
+  await advance(f, task.id, 'implementing');
+  await f.engine.step(f.store.task(task.id), new AbortController().signal);
+  assert.equal(f.store.task(task.id).state, 'designing');
+  const revised = await advance(f, task.id, 'awaiting_design_approval');
+  assert.equal(revised.design.number, 2);
+  assert.equal(revised.implementation.number, 2);
+  assert.equal(f.github.mergeCalls.length, 1);
+  assert.ok(
+    await readFile(
+      path.join(f.config.workspacesDir, task.implementation.workspace, 'README.md'),
+      'utf8',
+    ),
+  );
+  await approve(f, revised);
+  const impl = await advance(f, task.id, 'awaiting_implementation_approval');
+  await approve(f, impl);
+  await advance(f, task.id, 'completed');
+  assert.equal(f.github.mergeCalls.length, 3);
+  assert.ok(
+    f.store
+      .history(task.id)
+      .some((h: any) => h.kind === 'design' && h.body.number === 1 && h.body.approval),
+  );
+});
+
+test('GitHub の修正要求を一度だけ反映し、元の PR を更新する', async (t) => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const task = await f.service.start('web#1');
+  const current = await advance(f, task.id, 'awaiting_design_approval');
+  f.github.requestedChanges = async () => [{ key: 'review-1', text: '手順を明確にしてください' }];
+  await f.engine.step(current, new AbortController().signal);
+  assert.equal(f.store.task(task.id).state, 'designing');
+  const revised = await advance(f, task.id, 'awaiting_design_approval');
+  await f.engine.step(revised, new AbortController().signal);
+  assert.equal(f.store.task(task.id).state, 'awaiting_design_approval');
+  assert.equal(f.github.pullValues.length, 1);
+  assert.deepEqual(f.store.task(task.id).design.handledReviews, ['review-1']);
+});
+
+test('マージ応答を失っても再開時に照合し、二重マージしない', async (t) => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const task = await f.service.start('web#1');
+  await approve(f, await advance(f, task.id, 'awaiting_design_approval'));
+  const merge = f.github.merge.bind(f.github);
+  let once = true;
+  f.github.merge = async (...args) => {
+    const value = await merge(...args);
+    if (once) {
+      once = false;
+      throw new Error('response lost');
+    }
+    return value;
+  };
+  await f.engine.tick();
+  assert.equal(f.store.task(task.id).state, 'blocked');
+  assert.equal(f.github.mergeCalls.length, 1);
+  await f.service.action(task.id, 'resume', { actor: 'human' });
+  await advance(f, task.id, 'implementing');
+  assert.equal(f.github.mergeCalls.length, 1);
+});
+
+test('ブロッキング指摘の受容は根拠と版を記録し、人間の実装承認を別途求める', async (t) => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const repo = f.config.value.repositories[0]!,
+    config = await f.config.repoConfig(repo);
+  config.review.max_fix_iterations = 0;
+  config.merge.auto.enabled = true;
+  await f.config.saveRepo(repo, config);
+  f.agent.hook = async (input) =>
+    input.phase === 'implementation' && input.review
+      ? {
+          ...result,
+          findings: [{ severity: 'high', file: 'README.md', line: 1, message: '確認が必要な表現' }],
+        }
+      : undefined;
+  const task = await f.service.start('web#1');
+  await approve(f, await advance(f, task.id, 'awaiting_design_approval'));
+  await advance(f, task.id, 'implementation_reviewing');
+  await f.engine.tick();
+  const blocked = f.store.task(task.id);
+  assert.equal(blocked.state, 'blocked');
+  const accepted = await f.service.action(task.id, 'accept-findings', {
+    actor: 'human',
+    sha: blocked.implementation.sha,
+    inputHash: blocked.inputHash,
+    message: '既存仕様と照合し、誤検出であることを確認した',
+  });
+  assert.equal(accepted.state, 'awaiting_implementation_approval');
+  assert.equal(accepted.implementation.approval, undefined);
+  assert.ok(accepted.implementation.exception);
+  await approve(f, accepted);
+  await advance(f, task.id, 'completed');
+  assert.ok(f.store.events(task.id).some((e) => e.kind === 'review_exception'));
+});
+
+test('複数 repo を参照し、同じ Issue 番号でも別 Task として扱う', async (t) => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const api = {
+    alias: 'api',
+    github: 'acme/api',
+    config: 'repositories/api.yaml',
+    base_branch: 'main',
+    enabled: true,
+  };
+  f.config.value.repositories.push(api);
+  await f.config.save();
+  await f.config.saveRepo(api, repoSchema.parse({ version: 1 }));
+  await f.git.clone(api);
+  const original = f.github.issue.bind(f.github);
+  f.github.issue = (async (repo: string) => {
+    const issue = await original();
+    if (repo === 'acme/api') {
+      issue.id = 200;
+      issue.html_url = 'https://github.com/acme/api/issues/1';
+    }
+    return issue;
+  }) as any;
+  const webTask = await f.service.start('web#1'),
+    apiTask = await f.service.start('api#1');
+  assert.notEqual(webTask.id, apiTask.id);
+  await advance(f, webTask.id, 'awaiting_design_approval');
+  const reference = f.agent.calls[0]!.references[0]!;
+  assert.equal(reference.repo, 'acme/api');
+  assert.equal(await f.git.head(reference.path), reference.sha);
+  assert.equal(f.store.tasks().length, 2);
+});
+
+test('基準ブランチが変わると取り込んで検証・レビュー・実装承認をやり直す', async (t) => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const task = await f.service.start('web#1');
+  await approve(f, await advance(f, task.id, 'awaiting_design_approval'));
+  const impl = await advance(f, task.id, 'awaiting_implementation_approval');
+  await approve(f, impl);
+  const initial = path.join(f.dir, 'initial');
+  await f.git.command(initial, ['pull', '--ff-only', 'origin', 'main']);
+  await writeFile(path.join(initial, 'other.txt'), 'another change');
+  await f.git.commit(initial, 'other task');
+  await f.git.push(initial, 'main');
+  await f.engine.step(f.store.task(task.id), new AbortController().signal);
+  const current = f.store.task(task.id);
+  assert.equal(current.state, 'verifying');
+  assert.equal(current.verification, undefined);
+  assert.equal(current.implementation.approval, undefined);
+  assert.notEqual(current.implementation.sha, impl.implementation.sha);
+  assert.equal(f.github.mergeCalls.length, 1);
+});

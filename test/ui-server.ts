@@ -1,0 +1,24 @@
+import { fixture, advance } from './helpers.js';
+import { createWeb } from '../src/web.js';
+const f = await fixture();
+const task = await f.service.start('web#1');
+await advance(f, task.id, 'awaiting_design_approval');
+const app = await createWeb(f.service);
+app.post('/test/advance', async () => {
+  const state = f.store.task(task.id).state;
+  return advance(
+    f,
+    task.id,
+    state === 'design_merging' ? 'awaiting_implementation_approval' : 'completed',
+  );
+});
+await app.listen({ host: '127.0.0.1', port: 3099 });
+let stopping = false;
+const stop = async () => {
+  if (stopping) return;
+  stopping = true;
+  await app.close();
+  await f.close();
+};
+process.once('SIGINT', () => void stop());
+process.once('SIGTERM', () => void stop());
