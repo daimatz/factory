@@ -12,7 +12,8 @@ import { DiscordBot, registerCommands } from './discord.js';
 import { applyEnvironment, environmentStatus, captureEnvironment } from './environment.js';
 import { backup, restore } from './backup.js';
 import { lock } from './process.js';
-import { errorMessage, UserError } from './util.js';
+import { errorMessage } from './util.js';
+import { serverOptions } from './server-options.js';
 
 const program = new Command()
   .name('factory')
@@ -76,8 +77,10 @@ program
   .command('serve')
   .description('Web UI・Discord Bot・ワーカーを起動')
   .option('--listen <host:port>')
+  .option('--public-url <url>', 'Issue・Discord のリンクに使う公開 URL')
   .action(async (o) => {
     const config = await Config.load(root());
+    const address = serverOptions(config, o.listen, o.publicUrl);
     await config.initializeDirs();
     const store = new Store(path.join(config.dataDir, 'factory.sqlite'));
     let unlock: undefined | (() => Promise<void>);
@@ -91,13 +94,6 @@ program
       engine = new Engine(service),
       bot = new DiscordBot(service),
       app = await createWeb(service);
-    const address = String(o.listen ?? config.value.server.listen),
-      match = /^(\[[^\]]+\]|[^:]+):(\d+)$/.exec(address);
-    if (!match) {
-      store.close();
-      await unlock();
-      throw new UserError('listen は host:port で指定してください');
-    }
     let shutting = false;
     const stop = async () => {
       if (shutting) return;
@@ -108,11 +104,11 @@ program
       await unlock!();
     };
     try {
-      await app.listen({ host: match[1]!.replace(/^\[|\]$/g, ''), port: Number(match[2]) });
+      await app.listen(address);
       await engine.start();
       void bot.start();
       print(
-        `Factory: ${config.value.project.name}\nWeb UI: http://${address}\n保存先: ${config.root}`,
+        `Factory: ${config.value.project.name}\nWeb UI: ${config.value.server.public_url}\n保存先: ${config.root}`,
       );
     } catch (e) {
       await stop();
@@ -140,6 +136,7 @@ repo
   .command('add')
   .argument('<owner/repo>')
   .action(async (name) => {
+    await Config.load(root());
     const c = await setup(root(), { repos: [name] });
     print(c.value.repositories);
   });

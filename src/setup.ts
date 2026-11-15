@@ -1,12 +1,17 @@
 import { access, mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { stringify } from 'yaml';
-import { Config, projectSchema, repoSchema, Repository } from './config.js';
+import { Config, projectSchema, repoSchema, Repository, githubRepository } from './config.js';
 import { GitHub } from './github.js';
 import { Git } from './git.js';
 import { Store } from './store.js';
 import { checked, lock } from './process.js';
-import { applyEnvironment, environmentStatus, profileEnvironment } from './environment.js';
+import {
+  applyEnvironment,
+  environmentStatus,
+  profileEnvironment,
+  osIdentity,
+} from './environment.js';
 import {
   atomicWrite,
   confined,
@@ -24,7 +29,7 @@ export function repoName(input: string): string {
     .replace(/^git@github\.com:/, '')
     .replace(/\.git$/, '')
     .replace(/\/$/, '');
-  if (!/^[\w.-]+\/[\w.-]+$/.test(name) || name.split('/').some((p) => p === '.' || p === '..'))
+  if (!githubRepository.safeParse(name).success)
     throw new UserError(`GitHub の owner/repo を指定してください: ${input}`);
   return name;
 }
@@ -162,7 +167,10 @@ export async function setup(
       path.join(root, 'config/environment.yaml'),
       stringify({
         version: 1,
-        base: { platform: `${process.platform}/${process.arch}`, os: os ?? process.platform },
+        base: {
+          platform: `${process.platform}/${process.arch}`,
+          ...(os ? { os: osIdentity(os) } : {}),
+        },
         factory: { version: '0.1.0' },
         bootstrap: ['bootstrap/10-tools.sh'],
         inventory: { tools },
