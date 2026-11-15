@@ -132,6 +132,14 @@ export const projectSchema = z
       .object({
         listen: z.string().default('127.0.0.1:8080'),
         public_url: z.string().url().default('http://localhost:8080'),
+        config_write_token_env: z
+          .string()
+          .regex(/^[A-Z_][A-Z0-9_]*$/)
+          .refine(
+            (name) => name.includes('TOKEN'),
+            '設定用トークンの変数名には TOKEN を含めてください',
+          )
+          .default('FACTORY_CONFIG_WRITE_TOKEN'),
         data_dir: z.string().default('data'),
         repositories_dir: z.string().default('repositories'),
         workspaces_dir: z.string().default('workspaces'),
@@ -139,6 +147,7 @@ export const projectSchema = z
       .default({
         listen: '127.0.0.1:8080',
         public_url: 'http://localhost:8080',
+        config_write_token_env: 'FACTORY_CONFIG_WRITE_TOKEN',
         data_dir: 'data',
         repositories_dir: 'repositories',
         workspaces_dir: 'workspaces',

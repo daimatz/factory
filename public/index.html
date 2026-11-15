@@ -104,8 +104,16 @@
             spellcheck="false"
             aria-label="リポジトリ設定 YAML"
             rows="24"
-          ></textarea
-          ><button id="save-config">設定を保存</button>
+          ></textarea>
+          <p id="config-access" class="muted"></p>
+          <label id="config-token-label"
+            >設定変更用トークン<input
+              id="config-token"
+              type="password"
+              autocomplete="off"
+              spellcheck="false"
+          /></label>
+          <button id="save-config">設定を保存</button>
         </div>
       </section>
     </main>

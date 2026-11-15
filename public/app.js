@@ -38,14 +38,14 @@ let state,
   page = 'tickets',
   configRevision = '',
   requestId = crypto.randomUUID();
-async function api(url, body, method = 'POST') {
+async function api(url, body, method = 'POST', headers = {}) {
   const res = await fetch(
     url,
     body === undefined
       ? {}
       : {
           method,
-          headers: { 'Content-Type': 'application/json', 'X-Factory-Request': '1' },
+          headers: { 'Content-Type': 'application/json', 'X-Factory-Request': '1', ...headers },
           body: JSON.stringify(body),
         },
   );
@@ -234,6 +234,12 @@ async function loadConfig() {
     '/api/repositories/' + encodeURIComponent($('#settings-repo').value) + '/config',
   );
   $('#config-editor').value = data.yaml;
+  $('#config-editor').readOnly = !data.writable;
+  $('#save-config').disabled = !data.writable;
+  $('#config-token-label').hidden = !data.writable;
+  $('#config-access').textContent = data.writable
+    ? '保存には設定変更用トークンが必要です。トークンはブラウザーに保存しません。'
+    : '設定は閲覧のみです。変更は VM 上の設定ファイルで行ってください。';
   configRevision = data.revision;
 }
 async function handle(fn) {
@@ -303,7 +309,9 @@ $('#save-config').onclick = () =>
       '/api/repositories/' + $('#settings-repo').value + '/config',
       { yaml: $('#config-editor').value, revision: configRevision },
       'PUT',
+      { Authorization: 'Bearer ' + $('#config-token').value },
     );
+    $('#config-token').value = '';
     await loadConfig();
     notice('設定を保存しました');
   });

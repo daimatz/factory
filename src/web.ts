@@ -1,5 +1,5 @@
 import Fastify from 'fastify';
-import { createHmac, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
@@ -12,6 +12,8 @@ import { hash, inside, redact, UserError } from './util.js';
 export async function createWeb(service: Service) {
   const app = Fastify({ logger: false, bodyLimit: 256 * 1024 });
   const { config, store } = service;
+  const writeToken = () => process.env[config.value.server.config_write_token_env];
+  const canConfigure = () => Buffer.byteLength(writeToken() ?? '') >= 32;
   app.removeContentTypeParser('application/json');
   app.addContentTypeParser('application/json', { parseAs: 'buffer' }, (_req, body, done) => {
     try {
@@ -24,6 +26,7 @@ export async function createWeb(service: Service) {
   });
   app.addHook('onRequest', async (req, reply) => {
     reply
+      .header('Cache-Control', 'no-store')
       .header('X-Content-Type-Options', 'nosniff')
       .header('Referrer-Policy', 'same-origin')
       .header(
@@ -159,9 +162,18 @@ export async function createWeb(service: Service) {
   app.get<{ Params: { alias: string } }>('/api/repositories/:alias/config', async (req) => {
     const repo = config.repository(req.params.alias),
       value = await config.repoConfig(repo);
-    return { yaml: stringify(value), revision: hash(value) };
+    return { yaml: stringify(value), revision: hash(value), writable: canConfigure() };
   });
   app.put<{ Params: { alias: string } }>('/api/repositories/:alias/config', async (req) => {
+    if (!canConfigure())
+      throw new UserError(
+        'Web からの設定変更は無効です。VM 上で設定ファイルを編集するか、32 バイト以上の設定用トークンを設定してください',
+        403,
+      );
+    const actual = req.headers.authorization?.match(/^Bearer (.+)$/)?.[1] ?? '';
+    const digest = (value: string) => createHash('sha256').update(value).digest();
+    if (!timingSafeEqual(digest(actual), digest(writeToken()!)))
+      throw new UserError('設定変更用トークンが一致しません', 401);
     const body = z.object({ yaml: z.string().max(50000), revision: z.string() }).parse(req.body),
       repo = config.repository(req.params.alias);
     if (hash(await config.repoConfig(repo)) !== body.revision)

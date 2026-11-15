@@ -67,10 +67,18 @@ test('Web UI / API から Issue 作成・一覧・承認を操作でき、クロ
   assert.equal(approval.statusCode, 200);
   assert.equal(approval.json().task.state, 'design_merging');
   const old = await app.inject('/api/repositories/web/config');
+  process.env.FACTORY_TEST_WRITE_TOKEN = 'test-write-token-'.repeat(3);
+  f.config.value.server.config_write_token_env = 'FACTORY_TEST_WRITE_TOKEN';
+  t.after(() => {
+    delete process.env.FACTORY_TEST_WRITE_TOKEN;
+  });
   const saved = await app.inject({
     method: 'PUT',
     url: '/api/repositories/web/config',
-    headers: { 'x-factory-request': '1' },
+    headers: {
+      'x-factory-request': '1',
+      authorization: `Bearer ${process.env.FACTORY_TEST_WRITE_TOKEN}`,
+    },
     payload: { yaml: old.json().yaml, revision: 'stale' },
   });
   assert.equal(saved.statusCode, 409);

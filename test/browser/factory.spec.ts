@@ -31,8 +31,10 @@ test('Web UI で設計と実装を承認し、完了とログを確認する', a
   await expect(page.locator('#environment')).toContainText('一致');
   await page.getByRole('button', { name: 'リポジトリ設定', exact: true }).click();
   await expect(page.locator('#config-editor')).toHaveValue(/required_commands/);
+  await page.locator('#config-token').fill('ui-test-config-token-'.repeat(3));
   await page.getByRole('button', { name: '設定を保存', exact: true }).click();
   await expect(page.locator('#notice')).toHaveText('設定を保存しました');
+  await expect(page.locator('#config-token')).toHaveValue('');
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole('button', { name: 'チケット', exact: true }).click();
   await expect(page.locator('#heading')).toHaveText('チケット');

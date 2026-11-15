@@ -113,7 +113,7 @@ export async function setup(
   await config.save();
   await atomicWrite(
     path.join(root, 'config/secrets.env.example'),
-    '# 実値は ../secrets.env に保存してください\nGITHUB_TOKEN=\nDISCORD_BOT_TOKEN=\n# 任意: GitHub Webhook 利用時\nGITHUB_WEBHOOK_SECRET=\n',
+    '# 実値は ../secrets.env に保存してください\nGITHUB_TOKEN=\nDISCORD_BOT_TOKEN=\n# 任意: Web から設定を保存する場合は32バイト以上のランダム値\nFACTORY_CONFIG_WRITE_TOKEN=\n# 任意: GitHub Webhook 利用時\nGITHUB_WEBHOOK_SECRET=\n',
   );
   if (!(await readOptional(path.join(root, '.gitignore'))))
     await atomicWrite(

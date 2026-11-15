@@ -9,6 +9,8 @@ User=factory
 Group=factory
 WorkingDirectory=/opt/factory
 Environment=FACTORY_ROOT=/srv/factory
+Environment=XDG_CACHE_HOME=/srv/factory/cache
+Environment=npm_config_cache=/srv/factory/cache/npm
 Environment=PATH=/home/factory/.local/bin:/usr/local/bin:/usr/bin:/bin
 ExecStart=/usr/local/bin/node /opt/factory/dist/cli.js serve
 Restart=on-failure
@@ -16,6 +18,10 @@ RestartSec=5
 TimeoutStopSec=60
 KillMode=control-group
 UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/srv/factory -/home/factory/.codex -/home/factory/.cache
+PrivateTmp=true
 
 [Install]
 WantedBy=multi-user.target
