@@ -1,7 +1,8 @@
-import { readFile, mkdir } from 'node:fs/promises';
+import { mkdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
-import { parse, stringify } from 'yaml';
+import { stringify } from 'yaml';
+import { configText, configYaml } from './config-cache.js';
 import { z } from 'zod';
 import { atomicWrite, hash, inside, readOptional, UserError } from './util.js';
 
@@ -13,6 +14,10 @@ const command = z
     env: z.record(z.string(), z.string()).default({}),
   })
   .strict();
+export const githubRepository = z
+  .string()
+  .regex(/^[\w.-]+\/[\w.-]+$/)
+  .refine((name) => name.split('/').every((p) => p !== '.' && p !== '..'), 'owner/repo が不正です');
 const profile = z
   .object({
     adapter: z.enum(['codex', 'command']).default('codex'),
@@ -58,8 +63,22 @@ export const repoSchema = z
           .array(z.enum(['critical', 'high', 'medium', 'low', 'informational']))
           .default(['critical', 'high', 'medium']),
         max_fix_iterations: z.number().int().nonnegative().default(3),
+        max_diff_bytes: z
+          .number()
+          .int()
+          .positive()
+          .max(8 * 1024 * 1024)
+          .default(256 * 1024),
+        max_diff_lines: z.number().int().positive().default(6000),
+        max_diff_files: z.number().int().positive().default(100),
       })
-      .default({ blocking_severities: ['critical', 'high', 'medium'], max_fix_iterations: 3 }),
+      .default({
+        blocking_severities: ['critical', 'high', 'medium'],
+        max_fix_iterations: 3,
+        max_diff_bytes: 256 * 1024,
+        max_diff_lines: 6000,
+        max_diff_files: 100,
+      }),
     merge: z
       .object({
         method: z.enum(['squash', 'merge', 'rebase']).default('squash'),
@@ -218,7 +237,7 @@ export const projectSchema = z
       .array(
         z.object({
           alias: z.string().regex(/^[a-zA-Z0-9_-]+$/),
-          github: z.string().regex(/^[\w.-]+\/[\w.-]+$/),
+          github: githubRepository,
           config: z.string(),
           base_branch: z.string().default('main'),
           enabled: z.boolean().default(true),
@@ -262,18 +281,22 @@ export class Config {
   static root(input?: string): string {
     return path.resolve(input || process.env.FACTORY_ROOT || path.join(homedir(), 'factory'));
   }
-  static async load(root: string): Promise<Config> {
-    await Config.loadSecrets(root);
+  static async load(root: string, secrets = true): Promise<Config> {
+    if (secrets) await Config.loadSecrets(root);
     const file = path.join(root, 'config/factory.yaml');
-    const body = await readOptional(file);
-    if (!body) throw new UserError(`設定がありません。factory setup を実行してください: ${file}`);
-    return new Config(root, projectSchema.parse(parse(body)));
+    try {
+      return new Config(root, projectSchema.parse(await configYaml(file)));
+    } catch (e) {
+      if (secrets && (e as NodeJS.ErrnoException).code === 'ENOENT')
+        throw new UserError(`設定がありません。factory setup を実行してください: ${file}`);
+      throw e;
+    }
   }
   static async loadSecrets(root: string): Promise<void> {
     const secrets = await readOptional(path.join(root, 'secrets.env'));
     if (secrets)
       for (const line of secrets.split('\n')) {
-        const match = /^([A-Z_][A-Z0-9_]*)=(.*)$/.exec(line.trim());
+        const match = /^(?:export\s+)?([A-Z_][A-Z0-9_]*)\s*=\s*(.*)$/.exec(line.trim());
         if (match && !process.env[match[1]!])
           process.env[match[1]!] = match[2]!.replace(/^['"]|['"]$/g, '');
       }
@@ -308,7 +331,7 @@ export class Config {
   }
   async repoConfig(repo: Repository): Promise<RepoConfig> {
     return this.validateRepoConfig(
-      parse(await readFile(inside(path.join(this.root, 'config'), repo.config), 'utf8')),
+      await configYaml(inside(path.join(this.root, 'config'), repo.config)),
     );
   }
   validateRepoConfig(value: unknown): RepoConfig {
@@ -336,14 +359,12 @@ export class Config {
     );
   }
   async environmentHash(): Promise<string> {
-    const source = await readFile(
-      inside(path.join(this.root, 'config'), this.value.environment.definition),
-      'utf8',
-    );
-    const env = parse(source);
+    const file = inside(path.join(this.root, 'config'), this.value.environment.definition),
+      source = await configText(file),
+      env = await configYaml(file);
     const scripts: string[] = [];
     for (const script of env.bootstrap || [])
-      scripts.push(await readFile(inside(path.join(this.root, 'config'), script), 'utf8'));
+      scripts.push(await configText(inside(path.join(this.root, 'config'), script)));
     return hash({ source, scripts });
   }
   async initializeDirs() {

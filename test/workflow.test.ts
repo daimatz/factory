@@ -31,6 +31,20 @@ test('Issue → 設計 PR → 人間承認 → 実装 PR → 検証・レビュ�
   assert.equal(f.github.mergeCalls.length, 2);
   assert.equal(f.github.pullValues.length, 2);
   assert.equal(f.github.reports.length, 2);
+  assert.deepEqual(
+    new Set(
+      f.github.statusValues
+        .filter((s) => s.context === 'factory/design-approval')
+        .map((s) => s.sha),
+    ),
+    new Set([f.github.mergeCalls[0].sha]),
+  );
+  assert.deepEqual(
+    f.github.statusValues
+      .filter((s) => s.context === 'factory/implementation-approval')
+      .map((s) => s.sha),
+    [f.github.mergeCalls[1].sha],
+  );
   assert.ok(f.store.events(task.id).filter((e) => e.kind === 'approval').length === 2);
 });
 test('許可された README 変更は設計承認後、実装承認なしで自動マージする', async (t) => {

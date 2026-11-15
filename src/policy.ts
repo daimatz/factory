@@ -47,8 +47,7 @@ export function autoMergeReasons(task: Task, files: FileChange[], environment: s
     !task.config.verification.required_commands.length
   )
     reasons.push('最新の環境・commit に対する検証が不足しています');
-  if (task.reviewException || task.implementation.exception)
-    reasons.push('レビュー指摘に人間の例外判断があります');
+  if (task.implementation.exception) reasons.push('レビュー指摘に人間の例外判断があります');
   if (!files.length || files.length > auto.max_changed_files)
     reasons.push('変更ファイル数が条件外です');
   if (files.reduce((n, f) => n + f.additions + f.deletions, 0) > auto.max_changed_lines)

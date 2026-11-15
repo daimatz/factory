@@ -181,7 +181,7 @@ export class Engine {
       current.state === 'paused'
     )
       throw new Superseded();
-    const latest = await Config.load(this.config.root),
+    const latest = await Config.load(this.config.root, false),
       repo = latest.repository(task.repo);
     if (!repo.enabled) throw new UserError('repo が無効です');
     if (latest.runtimeHash(repo) !== this.config.runtimeHash(this.config.repository(task.repo)))
@@ -229,12 +229,39 @@ export class Engine {
   private designPath(task: Task) {
     return `${task.config.design.directory}/${task.id}.md`;
   }
-  private async prepare(task: Task, phase: Phase, signal: AbortSignal) {
+  private async prepare(task: Task, phase: Phase, signal: AbortSignal, expectedSha?: string) {
     const repo = this.config.repository(task.repo),
       revision = task[phase];
     const prepared = await this.git.workspace(repo, revision.workspace, revision.branch, signal);
+    if (expectedSha && (await this.git.head(prepared.dir)) !== expectedSha)
+      throw new UserError('作業環境と PR の SHA が一致しません');
     revision.baseSha = await this.git.syncBase(prepared.dir, repo.base_branch, signal);
     return prepared.dir;
+  }
+  private async prepareReviewed(task: Task, phase: Phase, signal: AbortSignal) {
+    const revision = task[phase],
+      previousBase = revision.baseSha;
+    const dir = await this.prepare(task, phase, signal, revision.sha);
+    if (previousBase === revision.baseSha) return dir;
+    // The base can advance between currentPull() and syncBase(). Publish the merge,
+    // invalidate evidence and restart verification instead of treating it as a foreign edit.
+    await this.guard(task, signal);
+    const fresh = await this.github.pull(task.repo, revision.pr!);
+    if (fresh.head.sha !== revision.sha)
+      throw new UserError('基準ブランチの同期中に PR が更新されました');
+    revision.sha = await this.git.head(dir);
+    revision.approvalAfter = now();
+    delete revision.review;
+    delete revision.approval;
+    delete revision.exception;
+    if (phase === 'implementation') delete task.verification;
+    await this.git.push(dir, revision.branch, signal);
+    this.save(
+      task,
+      phase === 'design' ? 'design_reviewing' : 'verifying',
+      '基準ブランチを更新しました。検証・レビューをやり直します',
+    );
+    return undefined;
   }
   private async executeAgent(
     task: Task,
@@ -260,6 +287,9 @@ export class Engine {
       inside(this.config.workspacesDir, `${task.id}/references`),
       signal,
     );
+    const diff = review
+      ? await this.git.reviewDiff(dir, task[phase].baseSha, task.config.review, signal)
+      : undefined;
     const runId = this.store.run(task.id, review ? 'review' : phase, {
       phase,
       sha: task[phase].sha,
@@ -293,7 +323,7 @@ export class Engine {
           designPath: this.designPath(task),
           feedback: task[phase].feedback,
           references,
-          diff: review ? await this.git.diff(dir, task[phase].baseSha) : undefined,
+          diff,
           verification: task.verification,
           environment: {
             ...(await profileEnvironment(this.config, task.config.environment.profile)),
@@ -489,8 +519,9 @@ export class Engine {
   private async review(task: Task, phase: Phase, signal: AbortSignal) {
     const pr = await this.currentPull(task, phase, signal);
     if (!pr) return;
-    const dir = await this.prepare(task, phase, signal),
+    const dir = await this.prepareReviewed(task, phase, signal),
       revision = task[phase];
+    if (!dir) return;
     if (phase === 'design') await this.checkDesignFiles(task, pr);
     if ((await this.git.head(dir)) !== revision.sha)
       throw new UserError('作業環境と PR の SHA が一致しません');
@@ -578,8 +609,9 @@ export class Engine {
   private async verify(task: Task, signal: AbortSignal) {
     const pr = await this.currentPull(task, 'implementation', signal);
     if (!pr) return;
-    const dir = await this.prepare(task, 'implementation', signal),
+    const dir = await this.prepareReviewed(task, 'implementation', signal),
       revision = task.implementation;
+    if (!dir) return;
     if ((await this.git.head(dir)) !== revision.sha)
       throw new UserError('検証対象の SHA が変わりました');
     const environment = await environmentStatus(this.config, this.store);
@@ -755,9 +787,13 @@ export class Engine {
     await this.github.status(
       task.repo,
       pr.head.sha,
-      'factory/design-approval',
+      phase === 'design' ? 'factory/design-approval' : 'factory/implementation-approval',
       'success',
-      '人間の設計承認を確認しました',
+      phase === 'design'
+        ? '人間の設計承認を確認しました'
+        : automatic
+          ? '実装の自動マージ条件を確認しました'
+          : '人間の実装承認を確認しました',
     );
     await this.guard(task, signal);
     // Internal checks must be published before GitHub calculates mergeability; otherwise a

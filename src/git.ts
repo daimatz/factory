@@ -1,6 +1,6 @@
 import { mkdir, access } from 'node:fs/promises';
 import path from 'node:path';
-import { Config, Repository } from './config.js';
+import { Config, Repository, RepoConfig } from './config.js';
 import { GitHub } from './github.js';
 import { checked, run } from './process.js';
 import { inside, processEnv, UserError } from './util.js';
@@ -143,8 +143,47 @@ export class Git {
   async push(dir: string, branch: string, signal?: AbortSignal) {
     await this.command(dir, ['push', 'origin', `HEAD:refs/heads/${branch}`], signal, true);
   }
-  diff(dir: string, base: string) {
-    return this.command(dir, ['diff', '--no-ext-diff', `${base}...HEAD`]);
+  async reviewDiff(dir: string, base: string, limits: RepoConfig['review'], signal?: AbortSignal) {
+    const command = async (args: string[], bytes: number) => {
+      const result = await run(
+        [
+          'git',
+          '-c',
+          'core.hooksPath=/dev/null',
+          '--literal-pathspecs',
+          'diff',
+          '--no-ext-diff',
+          '--no-textconv',
+          ...args,
+        ],
+        { cwd: dir, signal, maxOutputBytes: bytes, timeout: 60 },
+      );
+      if (result.code !== 0)
+        throw new UserError(
+          `AI レビュー差分の取得に失敗、またはサイズ上限を超えました。PR を分割してください: ${result.stderr.slice(-500)}`,
+        );
+      return result.stdout;
+    };
+    const range = `${base}...HEAD`;
+    const files = (
+      await command(['--name-only', '--no-renames', '-z', range], limits.max_diff_bytes)
+    )
+      .split('\0')
+      .filter(Boolean);
+    if (files.length > limits.max_diff_files)
+      throw new UserError('AI レビュー差分のファイル数上限を超えました。PR を分割してください');
+    let result = await command(['--stat', range], limits.max_diff_bytes);
+    for (const file of files) {
+      const remaining = limits.max_diff_bytes - Buffer.byteLength(result);
+      if (remaining <= 0)
+        throw new UserError('AI レビュー差分のバイト上限を超えました。PR を分割してください');
+      result += await command(['--no-renames', range, '--', file], remaining);
+      if (Buffer.byteLength(result) > limits.max_diff_bytes)
+        throw new UserError('AI レビュー差分のバイト上限を超えました。PR を分割してください');
+      if (result.split('\n').length > limits.max_diff_lines)
+        throw new UserError('AI レビュー差分の行数上限を超えました。PR を分割してください');
+    }
+    return result;
   }
   async modes(dir: string, sha: string): Promise<Map<string, string>> {
     const tree = await this.command(dir, ['ls-tree', '-r', '-z', sha]);

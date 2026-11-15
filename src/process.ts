@@ -55,6 +55,7 @@ export async function run(
     timeout?: number;
     signal?: AbortSignal;
     log?: string;
+    maxOutputBytes?: number;
   } = {},
 ): Promise<ProcessResult> {
   if (options.signal?.aborted) throw new UserError('処理は停止されました');
@@ -104,8 +105,10 @@ export async function run(
     (options.timeout ?? 600) * 1000,
   );
   options.signal?.addEventListener('abort', stop, { once: true });
+  let outputBytes = 0;
   const collect = (kind: 'out' | 'err', data: Buffer) => {
-    if (stdout.length + stderr.length > 8 * 1024 * 1024) {
+    outputBytes += data.length;
+    if (outputBytes > (options.maxOutputBytes ?? 8 * 1024 * 1024)) {
       overflow = true;
       stop();
       return;
@@ -172,15 +175,28 @@ export async function lock(file: string): Promise<() => Promise<void>> {
       };
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
-      const pid = Number(await readFile(file, 'utf8').catch(() => ''));
+      let content: string;
+      try {
+        content = await readFile(file, 'utf8');
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code === 'ENOENT') continue;
+        throw e;
+      }
+      const pid = Number(content);
       if (!pid) throw new UserError(`実行ロックを確認してください: ${file}`);
       try {
         process.kill(pid, 0);
-        throw new UserError('別の Factory 処理が実行中です');
       } catch (c) {
-        if ((c as NodeJS.ErrnoException).code !== 'ESRCH') throw c;
+        const code = (c as NodeJS.ErrnoException).code;
+        if (code === 'ESRCH') {
+          await unlink(file).catch((e) => {
+            if (e.code !== 'ENOENT') throw e;
+          });
+          continue;
+        }
+        if (code !== 'EPERM') throw c;
       }
-      await unlink(file);
+      throw new UserError('別の Factory 処理が実行中です');
     }
   }
   throw new UserError('実行ロックを取得できません');
