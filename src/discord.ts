@@ -383,76 +383,82 @@ export class DiscordBot {
         throw new UserError(
           'Discord の channel_id はサーバーのテキストチャンネルを指定してください',
         );
+      let failures = 0;
       for (const task of this.store.tasks()) {
-        if (this.stopped) return;
-        const version = hash({
-          text: this.text(task),
-          generation: task.generation,
-          sha: task.design.sha,
-          implementation: task.implementation.sha,
-        });
-        if (task.discordVersion === version) continue;
-        const payload = {
-          content: this.text(task),
-          components: this.buttons(task),
-          allowedMentions: { parse: [] as never[] },
-        };
-        let channel: typeof parent | any = parent;
-        if (task.discordThread) {
-          try {
-            const thread = await this.client.channels.fetch(task.discordThread);
-            if (thread?.isThread()) {
-              if (thread.archived) await thread.setArchived(false);
-              channel = thread;
-            }
-          } catch {}
-        }
-        if (channel === parent) {
-          // Reconcile a previously sent parent message after an interrupted notification.
-          const messages = await parent.messages.fetch({ limit: 100 });
-          let anchor = messages.find(
-            (m) => m.author.id === this.client.user!.id && m.content.startsWith(`**${task.id} ·`),
-          );
-          if (!anchor)
-            anchor = await parent.send({
-              content: this.text(task),
-              allowedMentions: { parse: [] },
-            });
-          try {
-            channel =
-              anchor.thread ??
-              (await anchor.startThread({
-                name: `${task.id} ${task.issue.title}`.slice(0, 100),
-                autoArchiveDuration: 1440,
-              }));
-            this.store.change(task.id, (t) => {
-              t.discordThread = channel.id;
-              delete t.discordMessage;
-            });
-            task.discordMessage = undefined;
-          } catch {
-            channel = parent;
-            task.discordMessage = anchor.id;
+        try {
+          if (this.stopped) return;
+          const version = hash({
+            text: this.text(task),
+            generation: task.generation,
+            sha: task.design.sha,
+            implementation: task.implementation.sha,
+          });
+          if (task.discordVersion === version) continue;
+          const payload = {
+            content: this.text(task),
+            components: this.buttons(task),
+            allowedMentions: { parse: [] as never[] },
+          };
+          let channel: typeof parent | any = parent;
+          if (task.discordThread) {
+            try {
+              const thread = await this.client.channels.fetch(task.discordThread);
+              if (thread?.isThread()) {
+                if (thread.archived) await thread.setArchived(false);
+                channel = thread;
+              }
+            } catch {}
           }
+          if (channel === parent) {
+            // Reconcile a previously sent parent message after an interrupted notification.
+            const messages = await parent.messages.fetch({ limit: 100 });
+            let anchor = messages.find(
+              (m) => m.author.id === this.client.user!.id && m.content.startsWith(`**${task.id} ·`),
+            );
+            if (!anchor)
+              anchor = await parent.send({
+                content: this.text(task),
+                allowedMentions: { parse: [] },
+              });
+            try {
+              channel =
+                anchor.thread ??
+                (await anchor.startThread({
+                  name: `${task.id} ${task.issue.title}`.slice(0, 100),
+                  autoArchiveDuration: 1440,
+                }));
+              this.store.change(task.id, (t) => {
+                t.discordThread = channel.id;
+                delete t.discordMessage;
+              });
+              task.discordMessage = undefined;
+            } catch {
+              channel = parent;
+              task.discordMessage = anchor.id;
+            }
+          }
+          let message = task.discordMessage
+            ? await channel.messages.fetch(task.discordMessage).catch(() => undefined)
+            : undefined;
+          if (!message) {
+            const recent = await channel.messages.fetch({ limit: 100 });
+            message = recent.find(
+              (m: Message) =>
+                m.author.id === this.client.user!.id && m.content.startsWith(`**${task.id} ·`),
+            );
+          }
+          if (message) await message.edit(payload);
+          else message = await channel.send(payload);
+          this.store.change(task.id, (t) => {
+            t.discordMessage = message.id;
+            t.discordVersion = version;
+          });
+        } catch (e) {
+          failures++;
+          this.store.event(task.id, 'discord_error', errorMessage(e));
         }
-        let message = task.discordMessage
-          ? await channel.messages.fetch(task.discordMessage).catch(() => undefined)
-          : undefined;
-        if (!message) {
-          const recent = await channel.messages.fetch({ limit: 100 });
-          message = recent.find(
-            (m: Message) =>
-              m.author.id === this.client.user!.id && m.content.startsWith(`**${task.id} ·`),
-          );
-        }
-        if (message) await message.edit(payload);
-        else message = await channel.send(payload);
-        this.store.change(task.id, (t) => {
-          t.discordMessage = message.id;
-          t.discordVersion = version;
-        });
       }
-      this.status('接続済み');
+      this.status(failures ? `接続済み (${failures} 件の通知を再試行待ち)` : '接続済み');
     } catch (e) {
       this.status('通知待ち: ' + errorMessage(e));
     } finally {
