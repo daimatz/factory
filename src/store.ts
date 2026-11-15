@@ -16,6 +16,7 @@ export class Store {
       CREATE TABLE IF NOT EXISTS operations(key TEXT PRIMARY KEY,kind TEXT NOT NULL,status TEXT NOT NULL,body TEXT NOT NULL,updated_at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY,task_id TEXT,kind TEXT NOT NULL,status TEXT NOT NULL,body TEXT NOT NULL,created_at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS history(task_id TEXT NOT NULL,kind TEXT NOT NULL,digest TEXT NOT NULL,body TEXT NOT NULL,created_at TEXT NOT NULL,PRIMARY KEY(task_id,kind,digest));
+      CREATE INDEX IF NOT EXISTS operations_retention ON operations(kind,status,updated_at);
       PRAGMA user_version=1;`);
   }
   close() {
@@ -67,15 +68,20 @@ export class Store {
     return saved;
   }
   save(task: Task, expected = task.generation) {
+    const previous = this.task(task.id);
+    if (previous.generation !== expected)
+      throw new UserError('Task は別の操作で更新されました', 409);
+    if (JSON.stringify(previous) === JSON.stringify(task)) return;
     task.updatedAt = now();
     const result = this.db
       .prepare('UPDATE tasks SET generation=?,body=? WHERE id=? AND generation=?')
       .run(task.generation, JSON.stringify(task), task.id, expected);
     if (!result.changes) throw new UserError('Task は別の操作で更新されました', 409);
-    this.record(task);
+    this.record(task, previous);
   }
-  private record(task: Task) {
-    const entries = {
+  private record(task: Task, previous?: Task) {
+    const internal = new Set(this.get<number[]>('internalcomments:' + task.issueId, []));
+    const entries = (task: Task) => ({
       design: task.design,
       implementation: task.implementation,
       verification: task.verification,
@@ -84,13 +90,12 @@ export class Store {
         hash: task.inputHash,
         title: task.issue.title,
         body: task.issue.body,
-        comments: task.comments.filter(
-          (c) => !this.get<number[]>('internalcomments:' + task.issueId, []).includes(c.id),
-        ),
+        comments: task.comments.filter((c) => !internal.has(c.id)),
       },
-    };
-    for (const [kind, body] of Object.entries(entries))
-      if (body)
+    });
+    const old = previous ? entries(previous) : undefined;
+    for (const [kind, body] of Object.entries(entries(task)))
+      if (body && JSON.stringify(body) !== JSON.stringify(old?.[kind as keyof typeof old]))
         this.db
           .prepare('INSERT OR IGNORE INTO history VALUES(?,?,?,?,?)')
           .run(task.id, kind, hash(body), JSON.stringify(body), now());
@@ -148,6 +153,20 @@ export class Store {
         'INSERT INTO operations(key,kind,status,body,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(key) DO UPDATE SET status=excluded.status,body=excluded.body,updated_at=excluded.updated_at',
       )
       .run(key, kind, status, JSON.stringify(body), now());
+  }
+  pruneOperations(retentionDays = 30) {
+    // Keep pending deliveries and intake/merge records: these are recovery and audit evidence.
+    this.db
+      .prepare(
+        `DELETE FROM operations WHERE updated_at < ? AND status IN ('done','failed') AND kind IN ('webhook','reply','close-pr','discord-action','discord-message')`,
+      )
+      .run(new Date(Date.now() - retentionDays * 86400000).toISOString());
+    // Unused buttons may still be valid on active tasks; remove only terminal-task buttons.
+    this.db
+      .prepare(
+        `DELETE FROM operations WHERE kind='discord-action' AND status='pending' AND updated_at < ? AND json_extract(body,'$.id') IN (SELECT id FROM tasks WHERE json_extract(body,'$.state') IN ('completed','cancelled','rejected'))`,
+      )
+      .run(new Date(Date.now() - retentionDays * 86400000).toISOString());
   }
   run(taskId: string | null, kind: string, body: unknown): string {
     const id = uid();

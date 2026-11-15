@@ -196,6 +196,8 @@ export async function createWeb(service: Service) {
     },
   );
   app.post('/webhooks/github', async (req, reply) => {
+    if (config.value.github.sync_mode !== 'webhook')
+      throw new UserError('Webhook 同期が無効です', 409);
     const secret = process.env[config.value.github.webhook_secret_env];
     if (!secret) throw new UserError('Webhook が設定されていません', 503);
     const raw = (req as any).rawBody as Buffer | undefined,

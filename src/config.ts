@@ -176,6 +176,7 @@ export const projectSchema = z
         api_url: z.string().url().default('https://api.github.com'),
         sync_mode: z.enum(['polling', 'webhook']).default('polling'),
         poll_interval_seconds: z.number().min(5).default(60),
+        reconcile_interval_seconds: z.number().min(5).default(900),
         webhook_secret_env: z.string().default('GITHUB_WEBHOOK_SECRET'),
       })
       .default({
@@ -184,6 +185,7 @@ export const projectSchema = z
         api_url: 'https://api.github.com',
         sync_mode: 'polling',
         poll_interval_seconds: 60,
+        reconcile_interval_seconds: 900,
         webhook_secret_env: 'GITHUB_WEBHOOK_SECRET',
       }),
     tickets: z

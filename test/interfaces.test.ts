@@ -90,6 +90,7 @@ test('Webhook の署名を検証し、同じ delivery を二重登録しない',
   t.after(() => app.close());
   process.env.FACTORY_TEST_WEBHOOK_SECRET = 'test-webhook-secret';
   f.config.value.github.webhook_secret_env = 'FACTORY_TEST_WEBHOOK_SECRET';
+  f.config.value.github.sync_mode = 'webhook';
   t.after(() => {
     delete process.env.FACTORY_TEST_WEBHOOK_SECRET;
   });

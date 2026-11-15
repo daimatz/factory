@@ -185,6 +185,8 @@ export class Service {
     for (const op of this.store.operations('reply', 'pending')) {
       const task = this.store.task(op.body.taskId);
       try {
+        // This is a user's requirement delivered by the bot. Do not mark it internal:
+        // it must change inputHash and invalidate earlier approvals.
         await this.github.commentOnce(
           task.repo,
           task.issueNumber,
@@ -200,9 +202,9 @@ export class Service {
   pendingReplies(id: string) {
     return this.store.operations('reply', 'pending').some((o) => o.body.taskId === id);
   }
-  async refresh(id: string): Promise<Task> {
+  async refresh(id: string, snapshot?: Issue): Promise<Task> {
     const task = this.store.task(id),
-      issue = await this.github.issue(task.repo, task.issueNumber),
+      issue = snapshot ?? (await this.github.issue(task.repo, task.issueNumber)),
       comments = await this.github.comments(task.repo, task.issueNumber),
       inputHash = issueInputHash(
         issue,
@@ -274,6 +276,7 @@ export class Service {
       this.store.change(id, (current) => {
         current.issue = issue;
         current.comments = comments;
+        current.inputHash = inputHash;
       });
     let current = this.store.task(id);
     if (issue.state === 'closed' && !terminal.has(current.state)) {
@@ -482,8 +485,17 @@ export class Service {
     ].join('\n\n');
     try {
       if (task.publishedState !== hash(text)) {
-        const commentId = await this.github.progress(task.repo, task.issueNumber, text, task.id);
+        const commentId = await this.github.progress(
+          task.repo,
+          task.issueNumber,
+          text,
+          task.id,
+          task.progressCommentId,
+        );
         this.registerInternalComment(task, commentId);
+        this.store.change(id, (t) => {
+          t.progressCommentId = commentId;
+        });
         await this.github.statusLabel(task.repo, task.issueNumber, task.state);
         this.store.change(id, (t) => {
           t.publishedState = hash(text);
@@ -502,6 +514,9 @@ export class Service {
           t.issue.state = 'closed';
         });
       }
+      this.store.change(id, (t) => {
+        delete t.syncError;
+      });
     } catch (e) {
       this.store.change(id, (t) => {
         t.syncError = errorMessage(e);
@@ -523,10 +538,22 @@ export class Service {
       if (['pending', 'uncertain'].includes(op.status)) await this.retryIntake(op.key);
     await this.flushReplies();
     for (const repo of this.config.value.repositories.filter((r) => r.enabled)) {
+      let issues: Issue[];
       try {
-        const issues = await this.github.issues(repo.github);
+        const started = new Date(Date.now() - 1000).toISOString();
+        const updates = await this.github.issues(
+          repo.github,
+          undefined,
+          this.store.get<string | undefined>('issues.since:' + repo.github, undefined),
+        );
+        const cached = new Map(
+          this.store.get<Issue[]>('issues:' + repo.github, []).map((i) => [i.id, i]),
+        );
+        for (const issue of updates) cached.set(issue.id, issue);
+        issues = [...cached.values()];
         this.store.set('issues:' + repo.github, issues);
         this.store.set('issues.updated:' + repo.github, now());
+        this.store.set('issues.since:' + repo.github, started);
         for (const issue of issues)
           if (
             issue.state === 'open' &&
@@ -541,7 +568,17 @@ export class Service {
       this.store.set('sync.error:' + repo.github, null);
       for (const task of this.store.tasks().filter((t) => t.repo === repo.github)) {
         try {
-          await this.refresh(task.id);
+          // Retain snapshots even if a prior comment fetch failed after advancing since.
+          const issue = issues.find((i) => i.id === task.issueId);
+          if (
+            !terminal.has(task.state) ||
+            task.syncError ||
+            (issue &&
+              (issue.updated_at !== task.issue.updated_at || hash(issue) !== hash(task.issue)))
+          )
+            await this.refresh(task.id, issue);
+          else if (terminal.has(task.state) && !task.syncError && task.issue.state === 'closed')
+            continue;
           await this.syncProgress(task.id);
         } catch (e) {
           this.store.change(task.id, (t) => {

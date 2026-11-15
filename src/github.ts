@@ -6,15 +6,42 @@ import { Comment, FileChange, Gate, Issue, Pull } from './types.js';
 import { hash, readOptional, redact, UserError } from './util.js';
 
 export class GitHubError extends UserError {
+  readonly retryable: boolean;
+  readonly retryAt?: number;
   constructor(
     public status: number,
     message: string,
+    headers = new Headers(),
   ) {
     super(message, status === 404 ? 404 : 502);
+    const limited =
+      status === 429 ||
+      (status === 403 &&
+        (headers.has('retry-after') || headers.get('x-ratelimit-remaining') === '0'));
+    this.retryable = limited || status >= 500;
+    if (limited) {
+      const after = headers.get('retry-after');
+      const delay =
+        after === null
+          ? 0
+          : /^\d+(\.\d+)?$/.test(after)
+            ? Date.now() + Number(after) * 1000
+            : Date.parse(after);
+      const reset =
+        headers.get('x-ratelimit-remaining') === '0'
+          ? Number(headers.get('x-ratelimit-reset')) * 1000
+          : 0;
+      this.retryAt = Math.max(
+        Date.now() + 60000,
+        Number.isFinite(delay) ? delay : 0,
+        Number.isFinite(reset) ? reset : 0,
+      );
+    }
   }
 }
 export class GitHub {
   private cached?: { token: string; expires: number };
+  private limited?: GitHubError;
   constructor(
     public config: Config,
     private fetcher: typeof fetch = fetch,
@@ -58,6 +85,7 @@ export class GitHub {
     body?: unknown,
     token?: string,
   ): Promise<T> {
+    if (this.limited?.retryAt && Date.now() < this.limited.retryAt) throw this.limited;
     const response = await this.fetcher(
       this.config.value.github.api_url.replace(/\/$/, '') + endpoint,
       {
@@ -76,12 +104,15 @@ export class GitHub {
     );
     if (!response.ok) {
       const message = await response.text();
-      throw new GitHubError(
+      const error = new GitHubError(
         response.status,
         redact(
           `GitHub ${method} ${endpoint.split('?')[0]}: ${response.status} ${message.slice(0, 500)}`,
         ),
+        response.headers,
       );
+      if (error.retryAt) this.limited = error;
+      throw error;
     }
     if (response.status === 204) return undefined as T;
     return (await response.json()) as T;
@@ -103,10 +134,10 @@ export class GitHub {
   repo(repo: string) {
     return this.request<any>('GET', `/repos/${repo}`);
   }
-  async issues(repo: string, label?: string): Promise<Issue[]> {
+  async issues(repo: string, label?: string, since?: string): Promise<Issue[]> {
     return (
       await this.pages<Issue>(
-        `/repos/${repo}/issues?state=all&sort=updated&direction=desc${label ? '&labels=' + encodeURIComponent(label) : ''}`,
+        `/repos/${repo}/issues?state=all&sort=updated&direction=desc${label ? '&labels=' + encodeURIComponent(label) : ''}${since ? '&since=' + encodeURIComponent(since) : ''}`,
       )
     ).filter((i) => !i.pull_request);
   }
@@ -138,9 +169,23 @@ export class GitHub {
       body: `${text}\n\n${marker}`,
     });
   }
-  async progress(repo: string, n: number, text: string, taskId: string): Promise<number> {
+  async progress(
+    repo: string,
+    n: number,
+    text: string,
+    taskId: string,
+    commentId?: number,
+  ): Promise<number> {
     const marker = `<!-- factory:progress:${taskId} -->`,
       body = `${text}\n\n${marker}`;
+    if (commentId) {
+      try {
+        await this.request('PATCH', `/repos/${repo}/issues/comments/${commentId}`, { body });
+        return commentId;
+      } catch (e) {
+        if (!(e instanceof GitHubError) || e.status !== 404) throw e;
+      }
+    }
     const old = (await this.comments(repo, n)).find((c) => c.body.includes(marker));
     if (old) {
       if (old.body !== body)

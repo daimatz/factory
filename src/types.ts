@@ -124,6 +124,7 @@ export interface Task {
   syncError?: string;
   progressComment?: number;
   publishedState?: string;
+  progressCommentId?: number;
   reviewException?: boolean;
   recovery?: boolean;
   retry?: { attempts: number; due: number };

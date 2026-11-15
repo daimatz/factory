@@ -52,26 +52,33 @@ export class Engine {
     for (const op of this.store.operations('intake', 'running'))
       this.store.putOperation(op.key, 'intake', 'uncertain', op.body);
     this.store.set('worker.heartbeat', 0);
-    const poll = async () => {
-      if (this.syncing || this.stopped) return;
-      const deliveries = this.store.operations('webhook', 'pending');
-      if (Date.now() < this.nextPoll && !deliveries.length) return;
-      this.syncing = true;
-      try {
-        await this.service.poll();
-        this.store.set('sync.last_success', now());
-        for (const op of deliveries) this.store.putOperation(op.key, 'webhook', 'done', op.body);
-      } catch (e) {
-        this.store.event(null, 'sync_error', errorMessage(e));
-      } finally {
-        this.nextPoll = Date.now() + this.config.value.github.poll_interval_seconds * 1000;
-        this.syncing = false;
-      }
-    };
-    this.syncTimer = setInterval(() => void poll(), 2000);
+    this.syncTimer = setInterval(() => void this.sync(), 2000);
     this.timer = setInterval(() => void this.tick(), 2000);
-    void poll();
+    void this.sync();
     void this.tick();
+  }
+  async sync(): Promise<void> {
+    if (this.syncing || this.stopped) return;
+    const webhook = this.config.value.github.sync_mode === 'webhook';
+    const deliveries = webhook ? this.store.operations('webhook', 'pending') : [];
+    if (Date.now() < this.nextPoll && !deliveries.length) return;
+    this.syncing = true;
+    try {
+      await this.service.poll();
+      this.store.set('sync.last_success', now());
+      for (const op of deliveries) this.store.putOperation(op.key, 'webhook', 'done', op.body);
+      this.store.pruneOperations();
+    } catch (e) {
+      this.store.event(null, 'sync_error', errorMessage(e));
+    } finally {
+      this.nextPoll =
+        Date.now() +
+        1000 *
+          (webhook
+            ? this.config.value.github.reconcile_interval_seconds
+            : this.config.value.github.poll_interval_seconds);
+      this.syncing = false;
+    }
   }
   async stop() {
     this.stopped = true;
@@ -117,11 +124,20 @@ export class Engine {
         !(e instanceof Superseded)
       ) {
         const retryable =
-          (e instanceof GitHubError && (e.status === 429 || e.status >= 500)) ||
-          (e instanceof TypeError && /fetch|network/i.test(e.message));
+          (e instanceof GitHubError && e.retryable) ||
+          (e instanceof TypeError && /fetch|network/i.test(e.message)) ||
+          ['EIO', 'EAGAIN', 'EBUSY', 'EMFILE', 'ENFILE', 'ENOENT'].includes(
+            (e as NodeJS.ErrnoException).code ?? '',
+          );
         const attempts = (current.retry?.attempts ?? 0) + 1;
         if (retryable && attempts <= 3) {
-          current.retry = { attempts, due: Date.now() + 1000 * 5 * 2 ** attempts };
+          current.retry = {
+            attempts,
+            due: Math.max(
+              Date.now() + 1000 * 5 * 2 ** attempts,
+              e instanceof GitHubError ? (e.retryAt ?? 0) : 0,
+            ),
+          };
           this.save(
             current,
             current.state,
