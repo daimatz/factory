@@ -51,7 +51,11 @@ factory doctor --verify
 factory serve
 ```
 
-`http://localhost:8080` に Web UI が起動し、Discord Bot が Gateway に接続します。リモート VM には `ssh -L 8080:127.0.0.1:8080 factory@your-vm` で接続できます。Web UI にログイン・利用者別の権限管理はありません。公開範囲は VM のネットワーク設定で管理してください。
+`http://localhost:8080` に Web UI が起動し、Discord Bot が Gateway に接続します。リモート VM には `ssh -L 8080:127.0.0.1:8080 factory@your-vm` で接続できます。Web UI にログイン・利用者別の権限管理はありません。依頼・承認を行える人と対象 repo のコードは信頼できることを前提に、公開範囲を VM のネットワーク設定で管理してください。AI と検証コマンドはサービスユーザー権限で動きます。
+
+Web からの repo 設定変更は既定で無効です。有効にする場合は `openssl rand -hex 32` で生成した値を `secrets.env` の `FACTORY_CONFIG_WRITE_TOKEN` に保存し、サーバーを再起動してください。設定画面で保存時にこのトークンを入力します。設定変更は VM 上の実行コマンドを変更できる権限なので、トークンは VM 管理者だけで管理し、SSH トンネルまたは HTTPS 経由で使用してください。
+
+待受先を変える場合は `factory serve --listen 0.0.0.0:8080 --public-url https://factory.example.com` のように通知リンクの URL も指定できます。
 
 接続情報なしで設定と UI を確認するには、`factory setup --project demo --no-connect --no-discord` と `factory serve` を実行します。外部サービスを使う処理には接続情報が必要です。
 
@@ -91,7 +95,7 @@ factory env apply
 factory backup --output /mnt/backups/factory.tar.gz
 ```
 
-バックアップには設定、SQLite の整合したスナップショット、未 push commit と未 commit・未追跡の作業ファイルを含めます。認証情報や依存関係のキャッシュなどは除外します。バックアップ後は停止状態を維持します。
+バックアップには設定、SQLite の整合したスナップショット、未 push commit と未 commit・未追跡の作業ファイルを含めます。認証情報や依存関係のキャッシュなどは除外します。バックアップ後は停止状態を維持します。運用を続ける場合は確認後に `factory resume` を実行してください。
 
 新しい VM に Node.js / Git / Factory を用意し、旧 VM の Factory を停止してから復元します。
 

@@ -34,7 +34,7 @@ DISCORD_BOT_TOKEN=your-bot-token
 GITHUB_WEBHOOK_SECRET=your-random-secret
 ```
 
-`KEY=value` または引用符で囲んだ値を使います。シェルとしては実行しません。既存のプロセス環境変数を優先します。`chmod 600 secrets.env` を設定してください。
+`KEY=value`、`KEY = value`、`export KEY=value`、または引用符で囲んだ値を使います。シェルとしては実行しません。既存のプロセス環境変数を優先します。`chmod 600 secrets.env` を設定してください。
 
 GitHub App を使う場合は `GITHUB_TOKEN` を設定せず、`secrets/github.json` を作ります。installation token は必要に応じて更新します。
 
@@ -60,9 +60,9 @@ Workflow ファイルの変更などには GitHub 側で追加権限が必要な
 
 GitHub の必須レビューには GitHub 上のレビューが必要です。Discord / Web UI の承認は Factory の承認として記録します。
 
-公開する commit status は `factory/ai-review`、`factory/verification`、`factory/design-approval`、`factory/policy` です。policy は Factory 内部の条件で、GitHub の CI・レビュー条件も別に確認します。
+公開する commit status は `factory/ai-review`、`factory/verification`、`factory/design-approval`、`factory/implementation-approval`、`factory/policy` です。承認 status は対応する設計 / 実装フェーズだけで発行します。両方の PR に同じ承認 status を必須指定しないでください。policy は Factory 内部の条件で、GitHub の CI・レビュー条件も別に確認します。
 
-基本は polling で同期します。Webhook を併用する場合は `github.sync_mode: webhook`、署名用秘密値を設定し、`POST /webhooks/github` へ配信します。Issue / comment / PR / review / check / status のイベントを購読できます。署名・配信 ID を確認し、取りこぼしは polling で照合します。受信には VM 側の HTTPS 経路が必要です。
+既定の `sync_mode: polling` は `poll_interval_seconds`（既定 60 秒）で同期し、Webhook 受付は無効です。Webhook を使う場合は `github.sync_mode: webhook`、署名用秘密値を設定し、`POST /webhooks/github` へ配信します。Issue / comment / PR / review / check / status のイベントを購読できます。署名・配信 ID を確認し、受信すると次の同期タイミング（通常 2 秒以内）に反映します。取りこぼしは `reconcile_interval_seconds`（既定 900 秒）で照合します。起動時は両方式とも同期します。実行中 Task の承認・副作用直前の照合は同期間隔とは別に実行します。受信には VM 側の HTTPS 経路が必要です。
 
 ## Discord
 
@@ -217,3 +217,17 @@ profiles:
 ```
 
 repo 設定の `environment.profile: web` で選びます。PATH / env は AI と検証コマンドに渡します。同じ VM 上のツールの選択であり、コンテナを作る設定ではありません。
+
+## Web の設定変更
+
+`PUT /api/repositories/:alias/config` は専用 Bearer トークンが必須です。`server.config_write_token_env` の既定値は `FACTORY_CONFIG_WRITE_TOKEN` で、値が未設定または 32 バイト未満なら Web からの保存を拒否します。変数名を変更する場合も `TOKEN` を含め、子プロセスへの引き継ぎとログ出力から除外します。VM 上での YAML 編集は従来どおり可能です。
+
+`openssl rand -hex 32` で生成した値をルートの `secrets.env` に保存して再起動します。設定画面は保存時だけトークンを送信し、保存成功後に入力欄を消去します。ブラウザーの永続ストレージには保存しません。トークンは任意の検証コマンドを設定できる管理者用資格情報です。SSH トンネルまたは HTTPS 経由で使い、通常の依頼・承認の利用者には共有しないでください。
+
+`serve --listen` で既定の待受先を具体的なホストへ変更した場合、既定の `public_url` も追従します。独自の `public_url` は維持します。全インターフェースの待受時は `--public-url` または設定ファイルで利用者向け URL を指定してください。
+
+## レビュー差分の上限
+
+repo 設定の `review.max_diff_bytes`（既定 262144）、`max_diff_lines`（6000）、`max_diff_files`（100）で AI に渡す差分を制限します。stat とパスごとの差分を合計し、超過時は一部だけをレビューせず blocked にします。PR を分割するか、運用者が上限を見直して再開してください。バイト上限の最大値は 8 MiB です。上限超過では AI を起動せず、費用も予約しません。
+
+環境の OS 照合は `base.os.id` と `base.os.version_id` を使用します。以前の `/etc/os-release` 全文を保存した形式も読み取り、同じ項目だけを照合します。

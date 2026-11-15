@@ -25,7 +25,7 @@ Issue 登録・ユーザー補足・Webhook・PR の差し替え・マージを�
 
 `npm test` はネットワークの接続情報を必要としません。GitHub の代替実装とローカル bare repo を組み合わせ、Git 操作は実際に実行します。`npm run test:ui` は Chromium を起動して Web UI を操作します。
 
-CI 定義は `.github/workflows/ci.yml` にあります。利用する Actions の指定は [checkout](https://github.com/actions/checkout)、[setup-node](https://github.com/actions/setup-node)、[upload-artifact](https://github.com/actions/upload-artifact) の公式利用例に合わせています。リモートでの CI 実行は push 後に確認してください。
+CI 定義は `.github/workflows/ci.yml` にあります。利用する Actions の指定は [checkout](https://github.com/actions/checkout)、[setup-node](https://github.com/actions/setup-node)、[upload-artifact](https://github.com/actions/upload-artifact) の公式 `v7` タグを確認し、それぞれのコミット SHA に固定しています。リモートでの CI 実行は push 後に確認してください。
 
 主な確認範囲:
 
@@ -36,7 +36,9 @@ CI 定義は `.github/workflows/ci.yml` にあります。利用する Actions �
 - 必須チェックの欠落・失敗・App 不一致、GitHub の必須レビュー、strict 最新化
 - 危険パス、リネーム元、シンボリックリンクの自動マージ拒否
 - 取消中の古い実行結果の排除、実行時間・予算、再起動・残存プロセスの停止
-- Web API の操作、Webhook 署名と配信の重複排除、Discord の承認と通知更新
+- Web API の設定用トークンとコマンド書き換えの拒否、Webhook 同期方式・署名・配信の重複排除、Discord の承認・通知更新・Task 単位の例外隔離
+- GitHub レート制限 403 の待機と再試行、進捗コメント ID、終端 Task の同期省略と reopen
+- 差分のサイズ上限、設定キャッシュの無効化・読み取り失敗、base 更新競合、操作記録の TTL
 - 作業ファイル・未 push commit の復元、秘密ファイル除外、不正な復元パスの拒否
 - VM 環境変更・検証コマンド変更後に古い検証結果を使用しないこと
 - ブラウザーでの承認から完了、ログ閲覧、設定保存、モバイル表示
