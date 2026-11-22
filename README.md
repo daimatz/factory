@@ -2,6 +2,8 @@
 
 一つのプロジェクト専用 VM で動く Software Factory。Discord / Web UI から依頼を受け、GitHub Issues をチケットとして、設計 PR、人間の設計承認、実装 PR、検証、AI レビュー、条件付きマージまで進めます。同じプロジェクトの複数リポジトリを登録できます。
 
+全体像は [システム構成・責務設計](docs/architecture.md) を参照してください。各システムの担当範囲と、機能ごとの責任分担をまとめています。
+
 ```mermaid
 flowchart LR
   D[Discord / Web UI / GitHub] --> I[GitHub Issue]
@@ -124,6 +126,7 @@ npm run test:ui
 
 テストではローカルの bare Git repo、GitHub の代替実装、決定的な AI コマンドを使い、実際の clone・commit・push・merge を検証します。実際の GitHub、Discord、AI 認証を使う試験は別途必要です。
 
+- [システム構成・責務設計](docs/architecture.md)
 - [機能設計](docs/functional-design.md)
 - [接続・設定リファレンス](docs/configuration.md)
 - [運用・復旧手順](docs/operations.md)
