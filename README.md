@@ -34,27 +34,21 @@ factory --help
 
 GitHub 接続は `--github-app` で自動設定できます。利用者の個人アカウント、または対象 repo を所有する Organization に、専用の非公開 GitHub App を作成します。人間が GitHub の画面で行うのは、**App の作成確定と、対象 repo の選択・インストール**です。権限設定、秘密鍵の発行・保存、App ID / Installation ID の取得は Factory が行います。
 
+Discord 接続は `--discord-bot` で設定できます。画面の案内に沿って **専用 Application の作成・Bot トークンの貼り付け、サーバーへの招待承認、使うチャンネルの選択**を行います。招待 URL、接続先 ID の取得、権限確認、トークンと設定の保存、`/factory` の登録は Factory が行います。
+
 VPS の場合は、手元の端末からセットアップ画面への SSH トンネルを開きます。公開ドメインや Webhook の設定は不要です。
 
 ```sh
 ssh -L 8787:127.0.0.1:8787 USER@VPS
 ```
 
-以下は VPS 上で実行します。Discord Bot の接続情報は [接続・設定リファレンス](docs/configuration.md#discord) の手順で用意してください。
+以下は VPS 上で実行します。GitHub App を使う場合は `GITHUB_TOKEN` を設定しないでください。
 
 ```sh
 export FACTORY_ROOT="$HOME/factory-data"
-mkdir -p "$FACTORY_ROOT"
-# DISCORD_BOT_TOKEN を設定する。GitHub App を使う場合は GITHUB_TOKEN を設定しない
-touch "$FACTORY_ROOT/secrets.env"
-chmod 600 "$FACTORY_ROOT/secrets.env"
-${EDITOR:-vi} "$FACTORY_ROOT/secrets.env"
-
 factory setup --project example \
   --repo example/web --repo example/api \
-  --github-app \
-  --application DISCORD_APPLICATION_ID \
-  --guild DISCORD_GUILD_ID --channel DISCORD_CHANNEL_ID
+  --github-app --discord-bot
 
 # 自動検出された install/build/test/lint と必須検証を確認する
 ${EDITOR:-vi} "$FACTORY_ROOT/config/repositories/web.yaml"
@@ -63,7 +57,15 @@ factory doctor --verify
 factory serve
 ```
 
-setup が表示する URL を手元のブラウザーで開きます。GitHub で App を作成すると、そのままインストール画面に進みます。対象 repo をすべて選んでインストールすると、Factory が接続を確認し、clone・ラベル作成・ビルドやテストの設定へ進みます。途中で中断しても、App の情報が保存済みなら同じコマンドで再開できます。GitHub だけ先に設定する場合は Discord の ID オプションを省略できます。
+setup が表示する URL を手元のブラウザーで開きます。GitHub で App を作成すると、そのままインストール画面に進みます。対象 repo をすべて選んでインストールすると、Factory が接続を確認し、clone・ラベル作成・ビルドやテストの設定へ進みます。続けて Discord 用の URL が表示されるので、その URL を開いて設定します。両方の画面は順番に同じポートを使います。
+
+GitHub の App 情報が保存済みなら、途中で中断しても同じコマンドで再開できます。GitHub だけ先に設定する場合は `--discord-bot` を省略します。**既存の Factory に Discord を追加する場合**は、同じ `FACTORY_ROOT` で次を実行します。GitHub のセットアップはやり直しません。
+
+```sh
+factory discord-setup
+```
+
+保存後は `factory serve` を起動し、起動済みならサービスを再起動してください。詳しい画面操作や手動設定は [Discord 接続](docs/configuration.md#discord) を参照してください。
 
 既存の GitHub App や PAT を手動設定する場合は `--github-app` を省略します。[GitHub 接続の詳細と再開方法](docs/configuration.md#github) を参照してください。
 

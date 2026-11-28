@@ -92,10 +92,33 @@ GitHub の必須レビューには GitHub 上のレビューが必要です。Di
 
 ## Discord
 
-1. Application と Bot を作り、トークンを `secrets.env` に登録します。
-2. `bot` と `applications.commands` の scope で対象サーバーへ招待します。
-3. 対象テキストチャンネルに View Channel / Send Messages / Read Message History / Create Public Threads / Send Messages in Threads を付与します。アーカイブ済みスレッドの復帰には Manage Threads も必要な場合があります。
-4. Application ID / Server ID / Channel ID を setup の引数、または設定に入力します。
+既存の Factory では、サービスと同じユーザー・`FACTORY_ROOT` で `factory discord-setup` を実行します。初回 setup に含める場合は `factory setup --project example --repo owner/repo --github-app --discord-bot` を使います。
+
+```sh
+# 手元の端末から VPS に接続
+ssh -L 8787:127.0.0.1:8787 USER@VPS
+# VPS 上で実行（既存の保存先を指定）
+export FACTORY_ROOT="$HOME/factory-data"
+factory discord-setup
+```
+
+1. コマンドが表示する URL を手元のブラウザーで開きます。
+2. 画面のリンクから [Discord Developer Portal](https://discord.com/developers/applications) を開き、**New Application** で専用 Application を作成します。**Bot → Reset Token** でトークンを発行し、Factory の画面に貼って「Bot を確認」を押します。既存 Bot のトークンも利用でき、保存済みなら空欄で再利用できます。
+3. 「Discord に招待する」を押し、Discord の画面で対象サーバーを選んで認証します。Bot を追加できる権限が必要です。Bot が参加済みの場合は省略できます。
+4. Factory の画面でサーバーと通常のテキストチャンネルを名前で選び、「設定を保存する」を押します。参加済みサーバーの検出、チャンネル権限の照合、ID とトークンの保存、`/factory` コマンドの登録を行います。
+5. `factory serve` を起動します。起動済みの場合はサービスを再起動してください。
+
+Application の作成とトークン発行は [Discord の公式手順](https://docs.discord.com/developers/quick-start/getting-started) に従って Portal で行います。それ以降は ID のコピーや OAuth2 URL Generator、設定ファイルの手編集を必要としません。[Bot の招待フロー](https://docs.discord.com/developers/topics/oauth2#bot-authorization-flow) を使うため、Discord 側のリダイレクト URL、公開ドメイン、受信用 Webhook の設定も不要です。
+
+セットアップ画面は一時的に `127.0.0.1:8787` で待ち受けます。ポートを変える場合は `factory discord-setup --port 8788`、初回 setup では `--discord-port 8788` とし、SSH トンネルも同じ番号にします。`--discord-bot` と `--no-connect` / `--no-discord` / 手動 ID 指定は併用できません。
+
+招待には `bot` / `applications.commands` と、View Channel / Send Messages / Read Message History / Create Public Threads / Send Messages in Threads / Manage Threads を指定します。Manage Threads はロック・アーカイブされた Task スレッドの復帰にも使います。チャンネルごとの上書き設定も含めて権限を確認し、不足したチャンネルは選択できません。Discord で権限を修正して「一覧と権限を更新」を押してください。
+
+保存先は `config/factory.yaml` の `discord` と、`secrets.env` の `discord.bot_token_env`（既定 `DISCORD_BOT_TOKEN`）です。`secrets.env` は所有者だけが読み書きできるモードで保存し、他の秘密値は残します。設定完了前に中断した場合はトークンを保存していないため、再実行時に同じトークンを貼り直します。発行済みトークンを控えていれば、Application の作り直しは不要です。サービスの環境変数に直接トークンを指定している場合は、それがファイルより優先されるので、その指定も更新してください。
+
+既存 Bot の **Requires OAuth2 Code Grant** が有効、または **Interactions Endpoint URL** が設定されている場合は、画面に修正方法を表示します。Factory 専用 Bot では前者をオフ、後者を空欄にします。利用者本人だけが Bot を招待できるようにする場合は Portal の **Public Bot** をオフにできます。
+
+手動で設定する場合は、Bot を招待し、`secrets.env` に `DISCORD_BOT_TOKEN=...` を保存します。Application / Server / Channel ID を `factory setup --application ... --guild ... --channel ...` または次の設定へ入力します。
 
 ```yaml
 discord:
