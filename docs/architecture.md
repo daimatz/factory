@@ -4,7 +4,76 @@ Factory は、開発依頼を設計、承認、実装、検証、マージまで
 
 **GitHub が依頼と成果物を管理し、Factory が開発工程を管理し、AI が成果物の作成と評価を担い、人間が要求を定めて設計を承認する。** 外部 CI は対象リポジトリの検証を担う。Factory はこれらの判断材料をそろえ、許可された作業を進める責任を持つ。
 
-## 1. プロジェクトと作業の境界
+## 1. 依頼から完了までの流れ
+
+最初に、同じ一件の依頼が完了するまでを示す。例の **Issue #123 がチケット**であり、設計 PR と実装 PR はそのチケットの成果物である。Factory は Issue #123 に対応する **Task に、実行待ちや現在の工程を保持する**。
+
+この図では Factory 内部の責務を一つにまとめている。人間から Factory への依頼・回答・承認と、Factory から人間への案内は、Discord または Web UI の操作窓口を経由する。GitHub 上で行われた操作は GitHub 連携が取り込む。
+
+```mermaid
+sequenceDiagram
+    actor Human as 人間
+    participant Factory as Factory
+    participant GitHub as GitHub
+    participant AI as AI（作成・レビュー）
+    participant CI as 外部 CI
+
+    Human->>Factory: 開発を依頼する
+    Factory->>GitHub: チケットを登録する
+    GitHub-->>Factory: Issue #35;123
+    Factory->>Factory: Issue #35;123 の Task を実行待ちにする
+    Note over Factory,GitHub: GitHub が依頼内容を保持し、Factory が作業の進行を管理する
+
+    Factory->>Factory: 実行可能な Task を選ぶ
+    Factory->>GitHub: Issue #35;123 の要件と関連リポジトリを確認する
+    GitHub-->>Factory: 調査・設計に必要な内容
+    Factory->>AI: 要件を調査し、設計書を作る
+    AI-->>Factory: 設計書
+    Factory->>GitHub: Issue #35;123 に関連付けた設計 PR を公開する
+    Factory->>AI: 設計 PR をレビューする
+    AI-->>Factory: 評価・指摘・根拠
+    Factory->>GitHub: AI レビュー結果を共有する
+    Factory-->>Human: 設計 PR を確認し、承認してほしい
+    Note over Human,Factory: 設計承認を待つ間、Factory は別の Issue の作業を進められる
+    Human->>Factory: この設計を承認する
+    Factory->>Factory: 承認と設計を進める条件を確認する
+    Factory->>GitHub: 設計 PR のマージを要求する
+    GitHub-->>Factory: GitHub の条件を満たし、設計のマージが成立する
+    Note over Factory,GitHub: 設計が確定しても Issue #35;123 は未完了
+
+    Factory->>AI: 承認済みの設計に基づいて実装する
+    AI-->>Factory: コードとテストの変更
+    Factory->>GitHub: 同じ Issue #35;123 に関連付けた実装 PR を公開する
+    par Factory での検証・レビュー
+        Factory->>Factory: 定められたビルド・テストなどを行う
+        Factory->>AI: 実装 PR を設計・検証結果と照らしてレビューする
+        AI-->>Factory: 評価・指摘・根拠
+        Factory->>GitHub: AI レビュー結果を共有する
+    and 外部 CI での検証
+        GitHub->>CI: PR の検証を求める
+        CI-->>GitHub: 検証結果
+    end
+    GitHub-->>Factory: 外部の検証・レビュー・マージ条件
+    Factory->>Factory: 現在の成果物がマージ条件を満たすか判断する
+    alt 自動マージの許可範囲内で、必要な条件を満たす
+        Factory->>Factory: 実装の自動マージを許可する
+    else 人間の実装承認が必要
+        Factory-->>Human: 実装 PR と検証・レビュー結果を確認してほしい
+        Human->>Factory: この実装を承認する
+        Factory->>Factory: 承認を含めてマージ条件を再確認する
+    end
+    Factory->>GitHub: 実装 PR のマージを要求する
+    GitHub-->>Factory: GitHub の条件を満たし、実装のマージが成立する
+    Factory->>GitHub: Issue #35;123 の完了を反映・確認する
+    Factory->>Factory: 対応する Task の完了を記録する
+    Factory-->>Human: Issue #35;123 の完了と成果物を知らせる
+```
+
+この図は、必要な検証・レビューが成功し、人間が承認する経路を示す。指摘や検証失敗があれば修正・再評価へ戻り、条件がそろわなければ待機・停止する。設計 PR にも GitHub 側の必須条件を適用する。実装のマージによって Issue が既に完了している場合は、Factory がその結果を確認する。
+
+既存の Issue から始める場合は、最初のチケット登録を省き、その Issue に対応する Task の実行待ちから同じ流れに入る。設計と実装のために別のチケットを作ることはない。
+
+## 2. プロジェクトと作業の境界
 
 一つのプロジェクトに一台の専用 VM と一つの Factory を割り当てる。Factory は、そのプロジェクトの複数リポジトリを対象に、共通の開発環境と運用方針を管理する。
 
@@ -12,7 +81,7 @@ Factory は、開発依頼を設計、承認、実装、検証、マージまで
 
 VM の用意、プロジェクトの運用方針、外部サービスへの接続を許可することは人間の責任とする。Factory は、登録された範囲で開発を実行し、開発環境を再構築できるよう管理する。開発依頼の完了範囲は成果物のマージまでとし、その後の本番反映は対象プロジェクトの運用が担当する。
 
-## 2. システム全体の責務
+## 3. システム全体の責務
 
 図の箱は責務の単位、矢印は依頼・判断・成果の受け渡しを表す。
 
@@ -53,7 +122,7 @@ flowchart LR
 
 Discord と Web UI は同じ Factory の判断に従う。GitHub 上の直接操作も Factory の判断材料になる。どの窓口から操作しても、人間の承認や検証の必要性は変わらない。
 
-## 3. Factory 内部の責務
+## 4. Factory 内部の責務
 
 Factory の中核は、以下の責務に分ける。各構成要素は自分が担当する判断と結果を他の構成要素へ渡し、ワークフロー管理が一つの開発工程としてまとめる。
 
@@ -85,7 +154,124 @@ flowchart TB
 
 プロジェクト・環境管理は、この全体に適用する対象範囲と運用条件を管理する。記録・復旧は、各構成要素の作業と判断を保全する。進捗提供・通知は、その記録と現在の工程に基づいて状況を伝える。
 
-## 4. 実現する機能ごとの責務分担
+## 5. Factory 内部の受け渡し
+
+全体の流れのうち、チケットと実行状態の関係、作業の割り当て、承認の扱いを拡大する。図に出てくる担当は、前節の構成要素と同じ責務を持つ。
+
+### 5.1 Issue の受付と実行待ち
+
+依頼管理が GitHub Issue と Factory の作業を結び付け、ワークフロー管理がその作業を実行待ちにする。
+
+```mermaid
+sequenceDiagram
+    participant Intake as 操作受付
+    participant Request as 依頼管理
+    participant Integration as GitHub 連携
+    participant GitHub as GitHub
+    participant Workflow as ワークフロー管理
+    participant Record as 記録・復旧
+
+    Intake->>Request: 対象リポジトリと依頼、または既存 Issue を渡す
+    alt 新しい依頼
+        Request->>Integration: 依頼を Issue として登録する
+        Integration->>GitHub: チケットを作成する
+        GitHub-->>Integration: Issue #35;123 と依頼内容
+        Integration-->>Request: 作成された Issue #35;123
+    else 既存 Issue からの開始
+        Request->>Integration: 指定された Issue を確認する
+        Integration->>GitHub: Issue #35;123 の内容と状況を確認する
+        GitHub-->>Integration: Issue #35;123 と依頼内容
+        Integration-->>Request: 開始対象の Issue #35;123
+    end
+    Request->>Record: Issue #35;123 と、それに対応する Task の関係を保持する
+    Record-->>Request: Issue #35;123 に対応する Task
+    Request->>Workflow: この Task の開発を開始する
+    Workflow->>Record: この Task を実行待ちとして保持する
+    Record-->>Workflow: 実行待ちの状態
+    Workflow-->>Request: 実行待ちとして受け付けた
+    Request-->>Intake: Issue #35;123 と作業の受付状況
+    Note over GitHub,Record: チケットの内容は GitHub、処理待ちと工程は Factory が保持する
+```
+
+同じ Issue の開始依頼を再び受けても、依頼管理は既存の Task に結び付ける。GitHub 上から開始を依頼した場合も、GitHub 連携が依頼管理へ対象の Issue を渡す。チケットの登録を確認できない間は受付待ちとし、開発作業を開始しない。
+
+### 5.2 実行待ちから作業の開始へ
+
+処理待ちの管理はワークフロー管理の責務である。記録・復旧が状態を保持し、開発作業・検証が割り当てられた工程を実行する。
+
+```mermaid
+sequenceDiagram
+    participant Record as 記録・復旧
+    participant Workflow as ワークフロー管理
+    participant Integration as GitHub 連携
+    participant Policy as 承認・マージ判定
+    participant Work as 開発作業・検証
+
+    Workflow->>Record: 未完了の Task と待機理由を確認する
+    Record-->>Workflow: Issue #35;123 は設計実行待ち、Issue #35;124 は承認待ち
+    Workflow->>Workflow: 次に進められる Issue #35;123 の作業を選ぶ
+    Workflow->>Integration: 対象 Issue と成果物の現在の状況を確認する
+    Integration-->>Workflow: 最新の要件・成果物・外部条件
+    Workflow->>Policy: 進める工程に必要な承認・条件を確認する
+    Policy-->>Workflow: 実行可否と理由
+    alt 工程を進められる
+        Workflow->>Work: 対象 Issue の次の作業を割り当てる
+        Work-->>Workflow: 成果物・検証結果、または質問・失敗理由
+        Workflow->>Record: 結果と次の工程・待機理由を保持する
+    else 人間の判断や外部の条件が必要
+        Workflow->>Record: 待機・停止の理由を保持する
+    end
+    Note over Record,Work: 人間の回答・承認を待つ作業は実行枠を占有し続けず、別の Task を進められる
+```
+
+開発作業の実行枠は VM 全体で一つとする。ワークフロー管理は実行可能な Task を持ち回りで進める。処理待ちに並ぶものは「Issue に対応する作業」であり、GitHub のチケット一覧や要件の管理を置き換えるものではない。
+
+### 5.3 設計承認から実装への受け渡し
+
+人間の意思を受け取る担当、承認の有効性を判断する担当、工程を進める担当を分ける。
+
+```mermaid
+sequenceDiagram
+    actor Human as 人間
+    participant Intake as 操作受付
+    participant Workflow as ワークフロー管理
+    participant Integration as GitHub 連携
+    participant GitHub as GitHub
+    participant Policy as 承認・マージ判定
+    participant Work as 開発作業・検証
+
+    alt Discord・Web UI から承認する
+        Human->>Intake: 提示された設計を承認する
+        Intake->>Workflow: 人間が承認した設計を伝える
+    else GitHub の設計 PR で承認する
+        Human->>GitHub: 設計 PR を承認する
+        Integration->>GitHub: 人間のレビューを確認する
+        GitHub-->>Integration: 人間が表明した承認
+        Integration->>Workflow: 人間が承認した設計を伝える
+    end
+    Workflow->>Integration: Issue・設計 PR・レビュー・外部条件を確認する
+    Integration-->>Workflow: 現在の内容と条件
+    Workflow->>Policy: 人間の承認が現在の設計に有効か、マージできるか判断する
+    alt 承認が有効で、必要な条件を満たす
+        Policy-->>Workflow: 設計のマージを許可する
+        Workflow->>Integration: 設計 PR をマージする
+        Integration->>GitHub: 設計 PR のマージを要求する
+        GitHub-->>Integration: 必須条件を満たしてマージが成立した
+        Integration-->>Workflow: GitHub 上でマージが成立したことを確認する
+        Workflow->>Work: この承認済み設計に基づく実装を割り当てる
+    else 要件や設計が変わり、承認を使えない
+        Policy-->>Workflow: 再レビュー・再承認が必要
+        Workflow->>Work: 変更を反映した設計・レビューを割り当てる
+        Note over Human,Work: 更新された設計について、改めて人間の承認を求める
+    else 外部検証などの条件が未成立
+        Policy-->>Workflow: 条件がそろうまで待機する
+        Note over Workflow,Work: この Issue の実装はまだ始めない
+    end
+```
+
+各工程の結果と判断は記録・復旧が保持し、進捗提供・通知が人間へ知らせる。実装のマージでも、承認・マージ判定が実行可否を判断し、GitHub 連携が外部で成立した結果を確認する。実装では、人間の個別承認に代えて、あらかじめ許可された自動マージ条件を満たす経路がある。
+
+## 6. 実現する機能ごとの責務分担
 
 「主担当」は、その機能の結果に責任を持ち、関係する構成要素を利用する主体を指す。
 
@@ -108,7 +294,7 @@ flowchart TB
 | 開発環境を変更し、新しい VM に再構築する | プロジェクト・環境管理 | 人間が必要な環境変更を定める。ワークフロー管理が開発との調整を担う。記録・復旧が設定と作業を保全し、プロジェクト・環境管理が環境を再現して利用可能性を確認する。 |
 | バックアップし、中断・障害から復旧する | 記録・復旧 | ワークフロー管理が作業を停止する。プロジェクト・環境管理が環境を、GitHub 連携が外部の事実を確認する。人間が復旧結果を確認し、ワークフロー管理が再開を管理する。 |
 
-## 5. 判断の責任を置く場所
+## 7. 判断の責任を置く場所
 
 **開発の意図は人間と Issue に置く。** 依頼管理は、Issue の要求と議論を開発へ渡す責任を持つ。AI が採用した仮定や質問は、人間が判断できる形で戻す。Factory 自身の進捗報告は、利用者による要件追加とは分けて扱う。
 
@@ -120,7 +306,7 @@ flowchart TB
 
 **実行する条件は運用者が管理する。** プロジェクト・環境管理は、対象リポジトリ、必要な検証、実行環境、自動化範囲に対する運用者の決定を保持する。依頼本文や AI の提案によって、この決定が変更されたとは扱わない。
 
-## 6. 情報に対する責任
+## 8. 情報に対する責任
 
 同じ内容を複数の場所に表示しても、何を事実として扱うかは次のように分担する。
 
@@ -136,7 +322,7 @@ flowchart TB
 | マージが成立した事実 | GitHub | GitHub 連携が結果を確認し、ワークフロー管理が実際の結果に基づいて工程を進める。 |
 | 運用方針と環境の定義・適用状況 | Factory のプロジェクト・環境管理 | 各工程が従う条件を提供し、実機が条件を満たすかを確認する。記録・復旧と協力して再構築に必要な情報を保全する。 |
 
-## 7. 変更・失敗・復旧時の責務
+## 9. 変更・失敗・復旧時の責務
 
 | 状況 | 担当する責務 |
 | --- | --- |
