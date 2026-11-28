@@ -5,6 +5,17 @@ import { Config, RepoConfig } from './config.js';
 import { Comment, FileChange, Gate, Issue, Pull } from './types.js';
 import { hash, readOptional, redact, UserError } from './util.js';
 
+export function githubAppJwt(appId: string, key: string): string {
+  const timestamp = Math.floor(Date.now() / 1000);
+  const head = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' })).toString('base64url');
+  const payload = Buffer.from(
+    JSON.stringify({ iat: timestamp - 60, exp: timestamp + 540, iss: appId }),
+  ).toString('base64url');
+  const signer = createSign('RSA-SHA256');
+  signer.update(`${head}.${payload}`);
+  return `${head}.${payload}.${signer.sign(key, 'base64url')}`;
+}
+
 export class GitHubError extends UserError {
   readonly retryable: boolean;
   readonly retryAt?: number;
@@ -62,14 +73,7 @@ export class GitHub {
     if (!creds.app_id || !creds.installation_id || !creds.private_key_file)
       throw new UserError('GitHub App の app_id / installation_id / private_key_file が必要です');
     const key = await readFile(path.resolve(path.dirname(file), creds.private_key_file), 'utf8');
-    const timestamp = Math.floor(Date.now() / 1000);
-    const head = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' })).toString('base64url');
-    const payload = Buffer.from(
-      JSON.stringify({ iat: timestamp - 60, exp: timestamp + 540, iss: String(creds.app_id) }),
-    ).toString('base64url');
-    const signer = createSign('RSA-SHA256');
-    signer.update(`${head}.${payload}`);
-    const jwt = `${head}.${payload}.${signer.sign(key, 'base64url')}`;
+    const jwt = githubAppJwt(String(creds.app_id), key);
     const result = await this.request<any>(
       'POST',
       `/app/installations/${creds.installation_id}/access_tokens`,

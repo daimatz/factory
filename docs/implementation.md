@@ -7,6 +7,7 @@
 | モジュール | 責務 |
 | --- | --- |
 | `src/cli.ts` / `setup.ts` | setup、repo 管理、診断、起動、停止・再開 |
+| `src/github-setup.ts` | 専用 GitHub App の Manifest 登録、秘密情報の保存、インストール確認と中断後の再開 |
 | `src/config.ts` | YAML のスキーマ検証、Task に採用する設定の識別 |
 | `src/store.ts` | SQLite / WAL、Task、履歴、実行・外部操作記録 |
 | `src/service.ts` | Issue と Task の対応、要件同期、承認・停止、受付の再送 |
@@ -40,10 +41,12 @@ CI 定義は `.github/workflows/ci.yml` にあります。利用する Actions �
 - 取消中の古い実行結果の排除、実行時間・予算、再起動・残存プロセスの停止
 - Web API の設定用トークンとコマンド書き換えの拒否、Webhook 同期方式・署名・配信の重複排除、Discord の承認・通知更新・Task 単位の例外隔離
 - GitHub レート制限 403 の待機と再試行、進捗コメント ID、終端 Task の同期省略と reopen
+- 専用 GitHub App の作成・インストール・認証情報保存、複数 repo の選択確認、途中再開、既存認証の保護、state・Cookie・Origin・Host の照合
 - 差分のサイズ上限、設定キャッシュの無効化・読み取り失敗、base 更新競合、操作記録の TTL
 - 作業ファイル・未 push commit の復元、秘密ファイル除外、不正な復元パスの拒否
 - VM 環境変更・検証コマンド変更後に古い検証結果を使用しないこと
 - ブラウザーでの承認から完了、ログ閲覧、設定保存、モバイル表示
+- ブラウザーでの App 作成からインストール画面への遷移と接続完了の自動確認（GitHub 側の画面・API は代替実装）
 
 ## 運用前に確認すること
 

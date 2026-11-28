@@ -32,17 +32,27 @@ factory --help
 
 ## セットアップと起動
 
-GitHub App または PAT と、Discord Bot の接続情報を用意します。必要な設定は [接続・設定リファレンス](docs/configuration.md) に記載しています。
+GitHub 接続は `--github-app` で自動設定できます。利用者の個人アカウント、または対象 repo を所有する Organization に、専用の非公開 GitHub App を作成します。人間が GitHub の画面で行うのは、**App の作成確定と、対象 repo の選択・インストール**です。権限設定、秘密鍵の発行・保存、App ID / Installation ID の取得は Factory が行います。
+
+VPS の場合は、手元の端末からセットアップ画面への SSH トンネルを開きます。公開ドメインや Webhook の設定は不要です。
+
+```sh
+ssh -L 8787:127.0.0.1:8787 USER@VPS
+```
+
+以下は VPS 上で実行します。Discord Bot の接続情報は [接続・設定リファレンス](docs/configuration.md#discord) の手順で用意してください。
 
 ```sh
 export FACTORY_ROOT="$HOME/factory-data"
 mkdir -p "$FACTORY_ROOT"
-# GITHUB_TOKEN と DISCORD_BOT_TOKEN を設定する
-install -m 600 /dev/null "$FACTORY_ROOT/secrets.env"
+# DISCORD_BOT_TOKEN を設定する。GitHub App を使う場合は GITHUB_TOKEN を設定しない
+touch "$FACTORY_ROOT/secrets.env"
+chmod 600 "$FACTORY_ROOT/secrets.env"
 ${EDITOR:-vi} "$FACTORY_ROOT/secrets.env"
 
 factory setup --project example \
   --repo example/web --repo example/api \
+  --github-app \
   --application DISCORD_APPLICATION_ID \
   --guild DISCORD_GUILD_ID --channel DISCORD_CHANNEL_ID
 
@@ -52,6 +62,10 @@ ${EDITOR:-vi} "$FACTORY_ROOT/config/repositories/api.yaml"
 factory doctor --verify
 factory serve
 ```
+
+setup が表示する URL を手元のブラウザーで開きます。GitHub で App を作成すると、そのままインストール画面に進みます。対象 repo をすべて選んでインストールすると、Factory が接続を確認し、clone・ラベル作成・ビルドやテストの設定へ進みます。途中で中断しても、App の情報が保存済みなら同じコマンドで再開できます。GitHub だけ先に設定する場合は Discord の ID オプションを省略できます。
+
+既存の GitHub App や PAT を手動設定する場合は `--github-app` を省略します。[GitHub 接続の詳細と再開方法](docs/configuration.md#github) を参照してください。
 
 `http://localhost:8080` に Web UI が起動し、Discord Bot が Gateway に接続します。リモート VM には `ssh -L 8080:127.0.0.1:8080 factory@your-vm` で接続できます。Web UI にログイン・利用者別の権限管理はありません。依頼・承認を行える人と対象 repo のコードは信頼できることを前提に、公開範囲を VM のネットワーク設定で管理してください。AI と検証コマンドはサービスユーザー権限で動きます。
 

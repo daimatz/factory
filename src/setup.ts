@@ -22,6 +22,7 @@ import {
   UserError,
 } from './util.js';
 import { states } from './types.js';
+import { configureGitHubApp } from './github-setup.js';
 
 export function repoName(input: string): string {
   const name = input
@@ -76,8 +77,12 @@ export async function setup(
     guild?: string;
     channel?: string;
     restore?: boolean;
+    githubApp?: boolean;
+    githubPort?: number;
   },
 ): Promise<Config> {
+  if (options.githubApp && options.connect === false)
+    throw new UserError('--github-app と --no-connect は同時に指定できません');
   await mkdir(root, { recursive: true });
   await Config.loadSecrets(root);
   let config: Config;
@@ -125,6 +130,7 @@ export async function setup(
       path.join(root, '.gitignore'),
       'secrets.env\nsecrets/\ndata/\nrepositories/\nworkspaces/\n',
     );
+  if (options.githubApp) await configureGitHubApp(config, options.githubPort);
   const github = new GitHub(config),
     git = new Git(config, github);
   for (const repo of config.value.repositories) {
