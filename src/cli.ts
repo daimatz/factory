@@ -42,6 +42,8 @@ program
   .option('--repo <owner/repo>', '複数回指定可能', (v: string, p: string[]) => [...p, v], [])
   .option('--no-connect', '外部接続せず設定のひな型だけ作成')
   .option('--no-discord')
+  .option('--github-app', 'ブラウザーで専用 GitHub App を作成し、接続を自動設定')
+  .option('--github-port <port>', 'GitHub セットアップ画面のローカルポート', Number, 8787)
   .option('--application <id>')
   .option('--guild <id>')
   .option('--channel <id>')
