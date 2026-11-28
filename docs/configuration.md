@@ -15,6 +15,7 @@ factory-data/
   secrets.env                 # GitHub / Discord などの環境変数
   secrets/github.json         # GitHub App の接続情報（任意）
   secrets/github-app.pem      # GitHub App 秘密鍵（任意）
+  secrets/github-app-12345.pem # 自動セットアップで保存する秘密鍵
   data/factory.sqlite         # Task、履歴、操作記録
   data/logs/
   repositories/web/           # 登録 repo の取得用 clone
@@ -26,6 +27,29 @@ factory-data/
 ## GitHub
 
 対象 repo は GitHub.com を想定します。GitHub Issues を有効にしてください。
+
+### 専用 GitHub App の自動セットアップ
+
+```sh
+factory setup --project example --repo OWNER/REPO --github-app
+```
+
+利用者が所有する非公開の GitHub App を [GitHub App Manifest](https://docs.github.com/en/apps/sharing-github-apps/registering-a-github-app-from-a-manifest) で登録します。対象 repo の所有者を調べ、個人アカウントと Organization の作成画面を切り替えます。自動設定する全 repo は同じ所有者にそろえてください。個人 repo ならその所有者、Organization なら App を作成・インストールできる利用者として GitHub にログインします。
+
+1. setup が表示する URL をブラウザーで開き、「GitHub で専用 App を作成する」を押します。
+2. GitHub で App の作成を確定します。必要権限は以下の表どおりに指定済みです。
+3. 自動で開くインストール画面で対象 repo をすべて選び、インストールします。
+4. Factory の画面に戻り、接続が自動確認されます。VPS の setup が続行します。
+
+App ID、秘密鍵、Installation ID を手でコピーする操作はありません。Installation ID はブラウザーから渡された値を採用せず、App の鍵で GitHub に問い合わせて全対象 repo へのアクセスと権限を確認します。App の情報は `secrets/github.json` と `secrets/github-app-<App ID>.pem` に保存します。保存ファイルは所有者のみ読み書き可能、秘密情報のディレクトリは所有者のみアクセス可能にします。同期は `polling` に設定します。
+
+セットアップ画面は一時的に `127.0.0.1:8787` だけで待ち受けます。VPS では手元の端末で `ssh -L 8787:127.0.0.1:8787 USER@VPS` を実行してから setup を実行します。すでに SSH 接続中なら、別の手元の端末で `ssh -N -L 8787:127.0.0.1:8787 USER@VPS` を開けます。ブラウザーではターミナルが表示する `127.0.0.1` の URL をそのまま使ってください。`--github-port 8788` で変更する場合は SSH の両方のポートもそろえます。
+
+既存の GitHub App 接続設定があれば再利用し、上書きしません。`GITHUB_TOKEN` など `github.token_env` に指定した環境変数が設定済みなら、その値が優先されるため自動セットアップは停止します。App を使う場合はプロセス環境と `secrets.env` から外します。既存トークンを使う場合は `--github-app` を省略してください。`--no-connect` との同時指定はできません。
+
+待機は30分で終了し、Ctrl+C でも中断できます。作成済み App の情報は `secrets/github.json.pending` に秘密鍵と一緒に保存され、同じコマンドを再実行するとインストール確認から再開します。完了するとこの途中ファイルは削除します。GitHub の登録コード交換そのものが通信障害などで失敗した場合は、作成された App と鍵の取得結果を確定できないことがあります。その場合は GitHub 側の App 設定を確認し、必要なら以下の手動設定で接続してください。
+
+### 既存 App・PAT の手動設定
 
 ```dotenv
 # secrets.env
