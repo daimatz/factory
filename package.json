@@ -1,0 +1,47 @@
+{
+  "name": "@daimatz/factory",
+  "version": "0.1.0",
+  "description": "Project-dedicated software factory with GitHub Issues, Discord and a web UI",
+  "type": "module",
+  "private": true,
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "bin": {
+    "factory": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "public",
+    "README.md",
+    "docs",
+    "deploy"
+  ],
+  "scripts": {
+    "build": "tsc",
+    "dev": "tsx src/cli.ts",
+    "start": "node dist/cli.js",
+    "check": "tsc --noEmit",
+    "test": "node --import tsx --test test/*.test.ts",
+    "test:ui": "playwright test",
+    "format": "prettier --write src test public playwright.config.ts package.json tsconfig.json",
+    "format:check": "prettier --check src test public playwright.config.ts package.json tsconfig.json",
+    "prepare": "npm run build"
+  },
+  "dependencies": {
+    "commander": "^14.0.0",
+    "discord.js": "^14.28.1",
+    "fastify": "^5.12.8",
+    "minimatch": "^11.0.8",
+    "tar": "^7.5.23",
+    "yaml": "^2.8.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.1",
+    "@types/node": "^24.0.0",
+    "prettier": "^3.10.1",
+    "tsx": "^4.20.0",
+    "typescript": "^5.9.3"
+  }
+}

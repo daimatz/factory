@@ -1,0 +1,306 @@
+import { access, mkdir } from 'node:fs/promises';
+import path from 'node:path';
+import { stringify } from 'yaml';
+import { Config, projectSchema, repoSchema, Repository, githubRepository } from './config.js';
+import { GitHub } from './github.js';
+import { Git } from './git.js';
+import { Store } from './store.js';
+import { checked, lock } from './process.js';
+import {
+  applyEnvironment,
+  environmentStatus,
+  profileEnvironment,
+  osIdentity,
+} from './environment.js';
+import {
+  atomicWrite,
+  confined,
+  processEnv,
+  errorMessage,
+  inside,
+  readOptional,
+  UserError,
+} from './util.js';
+import { states } from './types.js';
+
+export function repoName(input: string): string {
+  const name = input
+    .replace(/^https:\/\/github\.com\//, '')
+    .replace(/^git@github\.com:/, '')
+    .replace(/\.git$/, '')
+    .replace(/\/$/, '');
+  if (!githubRepository.safeParse(name).success)
+    throw new UserError(`GitHub の owner/repo を指定してください: ${input}`);
+  return name;
+}
+export async function detectCommands(dir: string) {
+  const commands: Record<string, { argv: string[]; cwd: string; timeout_seconds: number }> = {};
+  const add = (name: string, argv: string[]) => {
+    commands[name] = { argv, cwd: '.', timeout_seconds: 900 };
+  };
+  const pkg = await readOptional(path.join(dir, 'package.json'));
+  if (pkg) {
+    const value = JSON.parse(pkg);
+    const hasLock = await readOptional(path.join(dir, 'package-lock.json'));
+    const yarn = await readOptional(path.join(dir, 'yarn.lock')),
+      pnpm = await readOptional(path.join(dir, 'pnpm-lock.yaml'));
+    const manager = pnpm ? 'pnpm' : yarn ? 'yarn' : 'npm';
+    add('install', [
+      manager,
+      ...(manager === 'npm'
+        ? [hasLock ? 'ci' : 'install']
+        : ['install', ...(pnpm ? ['--frozen-lockfile'] : [])]),
+    ]);
+    for (const name of ['build', 'test', 'lint'])
+      if (value.scripts?.[name] && !String(value.scripts[name]).includes('no test specified'))
+        add(name, [manager, 'run', name]);
+  } else if (await readOptional(path.join(dir, 'Cargo.toml'))) {
+    add('build', ['cargo', 'build', '--locked']);
+    add('test', ['cargo', 'test', '--locked']);
+  } else if (await readOptional(path.join(dir, 'go.mod'))) {
+    add('build', ['go', 'build', './...']);
+    add('test', ['go', 'test', './...']);
+  } else if (await readOptional(path.join(dir, 'pyproject.toml'))) {
+    add('install', ['python3', '-m', 'venv', '.venv']);
+  }
+  return commands;
+}
+export async function setup(
+  root: string,
+  options: {
+    project?: string;
+    repos?: string[];
+    connect?: boolean;
+    discord?: boolean;
+    application?: string;
+    guild?: string;
+    channel?: string;
+    restore?: boolean;
+  },
+): Promise<Config> {
+  await mkdir(root, { recursive: true });
+  await Config.loadSecrets(root);
+  let config: Config;
+  if (await readOptional(path.join(root, 'config/factory.yaml'))) config = await Config.load(root);
+  else {
+    if (options.restore) throw new UserError('復元する config/factory.yaml がありません');
+    if (!options.project) throw new UserError('--project を指定してください');
+    config = new Config(
+      root,
+      projectSchema.parse({ version: 1, project: { name: options.project } }),
+    );
+  }
+  if (options.project && config.value.project.name !== options.project)
+    throw new UserError('この VM には別プロジェクトが登録済みです');
+  if (options.discord === false) config.value.discord.enabled = false;
+  if (options.application) config.value.discord.application_id = options.application;
+  if (options.guild) config.value.discord.guild_id = options.guild;
+  if (options.channel) config.value.discord.channel_id = options.channel;
+  const added = new Set<string>();
+  for (const input of options.repos ?? []) {
+    const name = repoName(input);
+    if (config.value.repositories.some((r) => r.github.toLowerCase() === name.toLowerCase()))
+      continue;
+    let alias = name.split('/')[1]!.replace(/[^\w-]/g, '-');
+    if (config.value.repositories.some((r) => r.alias === alias))
+      alias = name.replace(/[^\w-]/g, '-');
+    const repo: Repository = {
+      alias,
+      github: name,
+      config: `repositories/${alias}.yaml`,
+      base_branch: 'main',
+      enabled: true,
+    };
+    config.value.repositories.push(repo);
+    added.add(name);
+  }
+  await config.initializeDirs();
+  await config.save();
+  await atomicWrite(
+    path.join(root, 'config/secrets.env.example'),
+    '# 実値は ../secrets.env に保存してください\nGITHUB_TOKEN=\nDISCORD_BOT_TOKEN=\n# 任意: Web から設定を保存する場合は32バイト以上のランダム値\nFACTORY_CONFIG_WRITE_TOKEN=\n# 任意: GitHub Webhook 利用時\nGITHUB_WEBHOOK_SECRET=\n',
+  );
+  if (!(await readOptional(path.join(root, '.gitignore'))))
+    await atomicWrite(
+      path.join(root, '.gitignore'),
+      'secrets.env\nsecrets/\ndata/\nrepositories/\nworkspaces/\n',
+    );
+  const github = new GitHub(config),
+    git = new Git(config, github);
+  for (const repo of config.value.repositories) {
+    if (options.connect !== false) {
+      const meta = await github.repo(repo.github);
+      if (
+        added.has(repo.github) ||
+        !(await readOptional(inside(path.join(root, 'config'), repo.config)))
+      )
+        repo.base_branch = meta.default_branch;
+      if (!meta.has_issues)
+        throw new UserError(`${repo.github}: GitHub Issues を有効にしてください`);
+      await git.clone(repo);
+      await github.ensureLabel(repo.github, config.value.tickets.start_label);
+      for (const state of states)
+        await github.ensureLabel(repo.github, config.value.tickets.status_label_prefix + state);
+    }
+    if (!(await readOptional(inside(path.join(root, 'config'), repo.config)))) {
+      const commands = options.connect === false ? {} : await detectCommands(config.repoDir(repo));
+      await config.saveRepo(
+        repo,
+        repoSchema.parse({
+          version: 1,
+          commands,
+          verification: { required_commands: Object.keys(commands).filter((n) => n !== 'install') },
+        }),
+      );
+    }
+  }
+  await config.save();
+  if (!(await readOptional(path.join(root, 'config/environment.yaml')))) {
+    const tools = [];
+    for (const [name, argv] of [
+      ['node', ['node', '--version']],
+      ['git', ['git', '--version']],
+    ] as const)
+      tools.push({ name, argv: [...argv], version: await checked([...argv]) });
+    const os = await readOptional('/etc/os-release');
+    await atomicWrite(
+      path.join(root, 'config/environment.yaml'),
+      stringify({
+        version: 1,
+        base: {
+          platform: `${process.platform}/${process.arch}`,
+          ...(os ? { os: osIdentity(os) } : {}),
+        },
+        factory: { version: '0.1.0' },
+        bootstrap: ['bootstrap/10-tools.sh'],
+        inventory: { tools },
+        profiles: {},
+      }),
+    );
+    await atomicWrite(
+      path.join(root, 'config/bootstrap/10-tools.sh'),
+      '#!/bin/sh\nset -eu\n# OS パッケージ・ランタイムの導入手順を固定版で追加してください。\n# 再実行可能な構築手順をここに保存します。\ncommand -v git >/dev/null\ncommand -v node >/dev/null\n',
+      0o700,
+    );
+  }
+  const store = new Store(path.join(config.dataDir, 'factory.sqlite'));
+  try {
+    if (options.restore) {
+      store.set('paused', true);
+      for (const task of store.tasks()) {
+        delete task.verification;
+        delete task.implementation.approval;
+        task.generation++;
+        if (!['completed', 'cancelled', 'rejected'].includes(task.state)) {
+          task.previousState = task.design.mergedSha
+            ? task.implementation.pr
+              ? 'verifying'
+              : 'implementing'
+            : task.design.pr
+              ? 'design_reviewing'
+              : 'designing';
+          task.state = 'paused';
+          task.reason = 'VM 復元後の確認・再検証を待っています';
+        }
+        store.save(task, task.generation - 1);
+      }
+    } else await applyEnvironment(config, store);
+  } finally {
+    store.close();
+  }
+  return config;
+}
+export async function doctor(
+  config: Config,
+  store: Store,
+  verify = false,
+): Promise<{ name: string; ok: boolean; message: string }[]> {
+  if (!verify) return doctorChecks(config, store, false);
+  const unlock = await lock(path.join(config.dataDir, 'maintenance.lock')),
+    wasPaused = store.get('paused', false);
+  store.set('paused', true);
+  try {
+    if (store.get<number>('worker.heartbeat', 0) > Date.now() - 15000)
+      throw new UserError('実行中の処理が停止してから doctor --verify を再実行してください');
+    const checks = await doctorChecks(config, store, true);
+    if (!wasPaused && checks.every((c) => c.ok)) store.set('paused', false);
+    return checks;
+  } finally {
+    await unlock();
+  }
+}
+async function doctorChecks(
+  config: Config,
+  store: Store,
+  verify = false,
+): Promise<{ name: string; ok: boolean; message: string }[]> {
+  const checks: { name: string; ok: boolean; message: string }[] = [];
+  const check = async (name: string, fn: () => Promise<string>) => {
+    try {
+      checks.push({ name, ok: true, message: await fn() });
+    } catch (e) {
+      checks.push({ name, ok: false, message: errorMessage(e) });
+    }
+  };
+  const github = new GitHub(config);
+  await check('VM 環境', async () => {
+    const e = await environmentStatus(config, store);
+    if (!e.valid) throw new UserError(JSON.stringify(e.checks));
+    return '環境定義と一致';
+  });
+  await check('AI', async () => {
+    for (const [name, p] of Object.entries(config.value.ai.profiles)) {
+      if (p.adapter === 'codex') await checked(['codex', '--version']);
+      else if (!p.argv?.length) throw new UserError(`${name} の argv が未設定`);
+    }
+    return '実行コマンド設定を確認（認証・AI 呼び出しは未検証）';
+  });
+  if (config.value.discord.enabled)
+    await check('Discord', async () => {
+      const d = config.value.discord;
+      if (!d.application_id || !d.guild_id || !d.channel_id || !process.env[d.bot_token_env])
+        throw new UserError('Application ID、guild ID、channel ID、Bot トークンを設定してください');
+      const res = await fetch(`https://discord.com/api/v10/channels/${d.channel_id}`, {
+        headers: { Authorization: `Bot ${process.env[d.bot_token_env]}` },
+        signal: AbortSignal.timeout(15000),
+      });
+      if (!res.ok) throw new UserError(`チャンネル取得: ${res.status}`);
+      return 'チャンネルに接続可能（投稿・スレッド作成は起動時に確認）';
+    });
+  for (const repo of config.value.repositories.filter((r) => r.enabled)) {
+    await check(repo.github, async () => {
+      const rc = await config.repoConfig(repo);
+      await access(path.join(config.repoDir(repo), '.git'));
+      const meta = await github.repo(repo.github);
+      if (!meta.has_issues) throw new UserError('Issues が無効');
+      await github.issues(repo.github, config.value.tickets.start_label);
+      if (!rc.verification.required_commands.length) throw new UserError('検証コマンドが未設定');
+      return 'clone・Issue 取得・設定を確認（PR 作成・マージ操作は未検証）';
+    });
+    if (verify)
+      await check(repo.github + ' 検証', async () => {
+        const git = new Git(config, github),
+          relative = `doctor-${repo.alias}-${Date.now()}`;
+        const workspace = await git.workspace(repo, relative, `factory/doctor-${Date.now()}`);
+        const rc = await config.repoConfig(repo);
+        for (const name of [
+          ...(rc.commands.install ? ['install'] : []),
+          ...rc.verification.required_commands,
+        ]) {
+          const cmd = rc.commands[name]!;
+          await checked(cmd.argv, {
+            cwd: await confined(workspace.dir, cmd.cwd),
+            timeout: cmd.timeout_seconds,
+            env: processEnv({
+              ...(await profileEnvironment(config, rc.environment.profile)),
+              ...rc.environment.env,
+              ...cmd.env,
+            }),
+          });
+        }
+        if (!rc.verification.required_commands.length) throw new UserError('検証コマンドが未設定');
+        return '登録コマンドが成功';
+      });
+  }
+  return checks;
+}

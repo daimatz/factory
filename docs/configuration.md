@@ -1,0 +1,233 @@
+# 接続・設定リファレンス
+
+設定は setup で生成します。スキーマは `src/config.ts` です。対象 repo の作業 PR 内の設定を Factory のポリシーとして採用しません。AI・基準ブランチなどのプロジェクト設定を変更した場合は、サーバーを再起動し、実行中 Task を再開して条件を再評価します。
+
+## 保存先
+
+```text
+factory-data/
+  config/
+    factory.yaml
+    repositories/web.yaml
+    environment.yaml
+    bootstrap/10-tools.sh
+    secrets.env.example
+  secrets.env                 # GitHub / Discord などの環境変数
+  secrets/github.json         # GitHub App の接続情報（任意）
+  secrets/github-app.pem      # GitHub App 秘密鍵（任意）
+  data/factory.sqlite         # Task、履歴、操作記録
+  data/logs/
+  repositories/web/           # 登録 repo の取得用 clone
+  workspaces/F-.../           # Task・工程別の独立した clone
+```
+
+配置先は `--root` で変更します。現在はこの固定レイアウトです。`config/` のみ別の Git repo で管理しても構いません。秘密情報は `secrets.env` / `secrets/` に保存します。
+
+## GitHub
+
+対象 repo は GitHub.com を想定します。GitHub Issues を有効にしてください。
+
+```dotenv
+# secrets.env
+GITHUB_TOKEN=your-token
+DISCORD_BOT_TOKEN=your-bot-token
+GITHUB_WEBHOOK_SECRET=your-random-secret
+```
+
+`KEY=value`、`KEY = value`、`export KEY=value`、または引用符で囲んだ値を使います。シェルとしては実行しません。既存のプロセス環境変数を優先します。`chmod 600 secrets.env` を設定してください。
+
+GitHub App を使う場合は `GITHUB_TOKEN` を設定せず、`secrets/github.json` を作ります。installation token は必要に応じて更新します。
+
+```json
+{
+  "app_id": "12345",
+  "installation_id": "67890",
+  "private_key_file": "github-app.pem"
+}
+```
+
+| Repository permission | 用途 |
+| --- | --- |
+| Metadata: read | repo 情報 |
+| Contents: read/write | clone、push、マージ |
+| Issues: read/write | Issue、コメント、ラベル |
+| Pull requests: read/write | PR、レビュー取得、Draft 解除 |
+| Commit statuses: read/write | Factory の判定を公開 |
+| Checks: read | GitHub CI の結果 |
+| Administration: read | branch protection の確認 |
+
+Workflow ファイルの変更などには GitHub 側で追加権限が必要な場合があります。ruleset も読み取れる必要があります。読み取り拒否時はマージを進めません。GitHub App を保護ルールの bypass 対象にしない運用を推奨します。
+
+GitHub の必須レビューには GitHub 上のレビューが必要です。Discord / Web UI の承認は Factory の承認として記録します。
+
+公開する commit status は `factory/ai-review`、`factory/verification`、`factory/design-approval`、`factory/implementation-approval`、`factory/policy` です。承認 status は対応する設計 / 実装フェーズだけで発行します。両方の PR に同じ承認 status を必須指定しないでください。policy は Factory 内部の条件で、GitHub の CI・レビュー条件も別に確認します。
+
+既定の `sync_mode: polling` は `poll_interval_seconds`（既定 60 秒）で同期し、Webhook 受付は無効です。Webhook を使う場合は `github.sync_mode: webhook`、署名用秘密値を設定し、`POST /webhooks/github` へ配信します。Issue / comment / PR / review / check / status のイベントを購読できます。署名・配信 ID を確認し、受信すると次の同期タイミング（通常 2 秒以内）に反映します。取りこぼしは `reconcile_interval_seconds`（既定 900 秒）で照合します。起動時は両方式とも同期します。実行中 Task の承認・副作用直前の照合は同期間隔とは別に実行します。受信には VM 側の HTTPS 経路が必要です。
+
+## Discord
+
+1. Application と Bot を作り、トークンを `secrets.env` に登録します。
+2. `bot` と `applications.commands` の scope で対象サーバーへ招待します。
+3. 対象テキストチャンネルに View Channel / Send Messages / Read Message History / Create Public Threads / Send Messages in Threads を付与します。アーカイブ済みスレッドの復帰には Manage Threads も必要な場合があります。
+4. Application ID / Server ID / Channel ID を setup の引数、または設定に入力します。
+
+```yaml
+discord:
+  enabled: true
+  mode: gateway
+  application_id: "123456789"
+  bot_token_env: DISCORD_BOT_TOKEN
+  guild_id: "234567890"
+  channel_id: "345678901"
+```
+
+Guilds / GuildMessages intent を使います。本文の受付は Bot へのメンションに限定し、Message Content privileged intent は要求しません。スラッシュコマンドとボタンは先に受付応答し、長時間の進捗は通常の Bot 投稿で Task スレッドを更新します。
+
+`factory discord-register` でコマンドを再登録できます。setup / serve でも接続情報がそろっていれば登録します。設定済みチャンネルと配下のスレッドで操作し、利用者別のロールは設けません。
+
+| 操作 | コマンド |
+| --- | --- |
+| 依頼 | `/factory new repo:web request:依頼内容` |
+| 既存 Issue | `/factory start issue:web#42` |
+| 進捗・一覧 | `/factory status task:F-...`、`/factory list` |
+| 回答・補足 | `/factory reply task:F-... message:回答` |
+| 修正要求 | `/factory changes task:F-... message:修正内容` |
+| 停止・再開・取消 | `/factory pause`、`/factory resume`、`/factory cancel` |
+
+Task スレッド内では `task` を省略できます。承認は最新の進捗メッセージのボタンを使います。
+
+## AI
+
+標準は Codex CLI です。サービスユーザーの PATH から `codex` が実行でき、同じユーザーで認証済みである必要があります。作成用と独立レビュー用に別の実行を起動します。
+
+```yaml
+ai:
+  profiles:
+    author:
+      adapter: codex
+      timeout_seconds: 1800
+      max_cost_usd: 2
+    reviewer:
+      adapter: codex
+      timeout_seconds: 1800
+      max_cost_usd: 2
+```
+
+`model` を指定すると CLI に渡します。作成は workspace-write、レビューは read-only で実行し、最終 JSON をスキーマ検証します。CLI の請求額は取得できないため、`max_cost_usd` は **1 回あたりの予算予約額** です。実費の上限保証ではありません。
+
+外部 AI には command アダプターを使えます。
+
+```yaml
+ai:
+  profiles:
+    author:
+      adapter: command
+      argv: ["/opt/factory-agents/author"]
+      credential_env: MY_AI_API_KEY
+      timeout_seconds: 1800
+      max_cost_usd: 2
+    reviewer:
+      adapter: command
+      argv: ["/opt/factory-agents/reviewer"]
+      credential_env: MY_AI_API_KEY
+      timeout_seconds: 900
+      max_cost_usd: 1
+```
+
+stdin に依頼・設計・差分・検証結果を渡し、cwd は作業 clone です。`FACTORY_PHASE`、`FACTORY_REVIEW`、`FACTORY_SCHEMA_FILE`、`FACTORY_RESULT_FILE` を渡します。最終結果を `FACTORY_RESULT_FILE` へ書くか、stdout に JSON だけを返してください。終了コード 0 以外は失敗です。秘密値を含む環境変数は取り除き、指定した `credential_env` の値だけ明示的に渡します。
+
+```json
+{
+  "summary": "実施・レビューの要約",
+  "questions": [],
+  "findings": [],
+  "risk": "low",
+  "design_changed": false,
+  "acceptance": [
+    {"criterion": "受け入れ条件", "evidence": "確認した根拠", "passed": true}
+  ]
+}
+```
+
+指摘は `{severity, file, line, message}` 形式で、severity は critical / high / medium / low / informational、risk は low / medium / high / unknown です。AI に GitHub 操作をさせず、Factory が push・PR・merge を実行します。
+
+## repo のコマンドとマージ条件
+
+setup は Node.js / Go / Rust などの代表的なコマンドを推測します。任意の repo への対応には `commands` と `verification.required_commands` を明示的に調整します。検証未設定のまま成功とは扱いません。
+
+```yaml
+version: 1
+design:
+  directory: docs/designs
+  approval_required: true
+commands:
+  install:
+    argv: [npm, ci]
+    timeout_seconds: 900
+  build:
+    argv: [npm, run, build]
+  test:
+    argv: [npm, test]
+verification:
+  required_commands: [build, test]
+  required_github_checks:
+    - name: ci # 実際のチェック名に合わせる。app_id も任意で指定可能
+merge:
+  method: squash
+  auto:
+    enabled: false
+    allowed_paths: [README.md, "docs/**"]
+    allowed_risks: [low]
+    max_changed_files: 10
+    max_changed_lines: 200
+limits:
+  concurrent_tasks: 1
+  max_active_minutes_per_task: 60
+  max_ai_cost_usd_per_task: 10
+```
+
+argv はシェルを通しません。必要なら repo 内のスクリプトを呼び出します。`cwd` は作業 clone 内、`env` はコマンド固有の環境変数です。`commands.install` は必須検証の前に実行します。コマンドが追跡対象ファイルや未除外の成果物を変更したままの場合、検証は停止します。
+
+`review.max_fix_iterations` は既定 3、`review.blocking_severities` は critical / high / medium です。設計・実装ごとに修正回数を数え、上限で blocked にします。
+
+`verification.github_timeout_seconds` は GitHub のマージ条件を待つ時間で、既定 3600 秒です。超過すると理由を表示して blocked にします。条件を解消して再開すると待機時間をリセットします。
+
+ブロッキング指摘を誤検出と判断した場合は、blocked の詳細画面で「指摘を例外として受容」を選び、根拠を入力できます。対象 SHA・レビュー内容・操作者を履歴に残し、別途人間の承認を要求します。その実装版は自動マージしません。未回答の質問・設計変更・受け入れ条件の未達は例外扱いにできません。
+
+## 環境プロファイル
+
+`environment.yaml` の `bootstrap` と `inventory.tools` に手順と版を指定します。setup は実機の Node / Git と OS 情報を記録します。
+
+```yaml
+version: 1
+base:
+  platform: linux/x64 # 実機に合わせる。arm64 の場合は linux/arm64
+bootstrap:
+  - bootstrap/10-tools.sh
+inventory:
+  tools:
+    - name: node-web
+      argv: [/opt/node-web/bin/node, --version]
+      version: v24.20.0 # 導入した版に合わせる
+profiles:
+  web:
+    path: [/opt/node-web/bin]
+    env:
+      CI: "true"
+```
+
+repo 設定の `environment.profile: web` で選びます。PATH / env は AI と検証コマンドに渡します。同じ VM 上のツールの選択であり、コンテナを作る設定ではありません。
+
+## Web の設定変更
+
+`PUT /api/repositories/:alias/config` は専用 Bearer トークンが必須です。`server.config_write_token_env` の既定値は `FACTORY_CONFIG_WRITE_TOKEN` で、値が未設定または 32 バイト未満なら Web からの保存を拒否します。変数名を変更する場合も `TOKEN` を含め、子プロセスへの引き継ぎとログ出力から除外します。VM 上での YAML 編集は従来どおり可能です。
+
+`openssl rand -hex 32` で生成した値をルートの `secrets.env` に保存して再起動します。設定画面は保存時だけトークンを送信し、保存成功後に入力欄を消去します。ブラウザーの永続ストレージには保存しません。トークンは任意の検証コマンドを設定できる管理者用資格情報です。SSH トンネルまたは HTTPS 経由で使い、通常の依頼・承認の利用者には共有しないでください。
+
+`serve --listen` で既定の待受先を具体的なホストへ変更した場合、既定の `public_url` も追従します。独自の `public_url` は維持します。全インターフェースの待受時は `--public-url` または設定ファイルで利用者向け URL を指定してください。
+
+## レビュー差分の上限
+
+repo 設定の `review.max_diff_bytes`（既定 262144）、`max_diff_lines`（6000）、`max_diff_files`（100）で AI に渡す差分を制限します。stat とパスごとの差分を合計し、超過時は一部だけをレビューせず blocked にします。PR を分割するか、運用者が上限を見直して再開してください。バイト上限の最大値は 8 MiB です。上限超過では AI を起動せず、費用も予約しません。
+
+環境の OS 照合は `base.os.id` と `base.os.version_id` を使用します。以前の `/etc/os-release` 全文を保存した形式も読み取り、同じ項目だけを照合します。
