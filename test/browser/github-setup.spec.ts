@@ -26,6 +26,8 @@ test('ブラウザーで専用 App を作成し、そのままインストール
       const manifest = JSON.parse(new URLSearchParams(request.postData()!).get('manifest')!);
       expect(manifest.public).toBe(false);
       expect(manifest.default_permissions).toEqual(expectedPermissions);
+      expect(manifest).not.toHaveProperty('hook_attributes');
+      expect(manifest.default_events).toEqual([]);
       const state = new URL(request.url()).searchParams.get('state');
       await route.fulfill({
         contentType: 'text/html',

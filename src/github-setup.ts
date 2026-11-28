@@ -214,7 +214,8 @@ export async function startGitHubAppSetup(config: Config, options: Options = {})
         redirect_url: `${origin}/callback`,
         setup_url: `${origin}/installed`,
         setup_on_update: true,
-        hook_attributes: { url: `${origin}/webhooks/github`, active: false },
+        // Polling needs no webhook. Omit hook_attributes entirely: GitHub validates
+        // hook URLs even when inactive, and rejects loopback/private addresses.
         public: false,
         request_oauth_on_install: false,
         default_permissions: permissions,

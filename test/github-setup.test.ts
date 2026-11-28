@@ -20,8 +20,10 @@ test('専用 App の登録から全対象 repo の確認・秘密鍵保存まで
   );
   assert.equal(manifest.public, false);
   assert.equal(manifest.request_oauth_on_install, false);
-  assert.equal(manifest.hook_attributes.active, false);
+  // Polling does not register a hook. Even inactive loopback hook URLs are rejected by GitHub.
+  assert.equal(Object.hasOwn(manifest, 'hook_attributes'), false);
   assert.equal(manifest.redirect_url, s.url.origin + '/callback');
+  assert.equal(manifest.setup_url, s.url.origin + '/installed');
   assert.deepEqual(manifest.default_permissions, expectedPermissions);
   assert.deepEqual(manifest.default_events, []);
   assert.match(s.entry.body, /action="https:\/\/github.com\/settings\/apps\/new/);
