@@ -14,6 +14,7 @@ import { backup, restore } from './backup.js';
 import { lock } from './process.js';
 import { errorMessage } from './util.js';
 import { serverOptions } from './server-options.js';
+import { configureDiscord } from './discord-setup.js';
 
 const program = new Command()
   .name('factory')
@@ -44,20 +45,19 @@ program
   .option('--no-discord')
   .option('--github-app', 'ブラウザーで専用 GitHub App を作成し、接続を自動設定')
   .option('--github-port <port>', 'GitHub セットアップ画面のローカルポート', Number, 8787)
+  .option('--discord-bot', 'ブラウザーで Discord Bot の招待・接続を設定')
+  .option('--discord-port <port>', 'Discord セットアップ画面のローカルポート', Number, 8787)
   .option('--application <id>')
   .option('--guild <id>')
   .option('--channel <id>')
   .option('--restore', '復元済み状態から設定を再構築')
   .action(async (o) => {
     const config = await setup(root(), { ...o, repos: o.repo });
-    if (o.connect !== false && config.value.discord.enabled) {
+    if (o.connect !== false && !o.discordBot && config.value.discord.enabled) {
       const d = config.value.discord;
       if (d.application_id && d.guild_id && d.channel_id && process.env[d.bot_token_env])
         await registerCommands(config);
-      else
-        print(
-          'Discord は未設定です。config/factory.yaml と secrets.env に接続情報を設定してください。',
-        );
+      else print('Discord は未設定です。factory discord-setup で接続情報を設定してください。');
     }
     print(
       `設定しました: ${config.root}\nfactory doctor で設定を確認し、factory serve で起動してください。`,
@@ -228,6 +228,11 @@ task
   .action(async (ref) =>
     withStore(async (c, s) => print(await new Service(c, s, new GitHub(c)).start(ref, 'cli'))),
   );
+program
+  .command('discord-setup')
+  .description('ブラウザーで Discord Bot を招待し、サーバー・チャンネルを選択')
+  .option('--port <port>', 'セットアップ画面のローカルポート', Number, 8787)
+  .action(async (o) => configureDiscord(await Config.load(root()), o.port));
 program
   .command('discord-register')
   .description('Discord の /factory コマンドを登録')

@@ -23,6 +23,7 @@ import {
 } from './util.js';
 import { states } from './types.js';
 import { configureGitHubApp } from './github-setup.js';
+import { configureDiscord } from './discord-setup.js';
 
 export function repoName(input: string): string {
   const name = input
@@ -79,10 +80,16 @@ export async function setup(
     restore?: boolean;
     githubApp?: boolean;
     githubPort?: number;
+    discordBot?: boolean;
+    discordPort?: number;
   },
 ): Promise<Config> {
   if (options.githubApp && options.connect === false)
     throw new UserError('--github-app と --no-connect は同時に指定できません');
+  if (options.discordBot && (options.connect === false || options.discord === false))
+    throw new UserError('--discord-bot は --no-connect / --no-discord と同時に指定できません');
+  if (options.discordBot && (options.application || options.guild || options.channel))
+    throw new UserError('--discord-bot では ID の指定は不要です。画面で接続先を選択してください');
   await mkdir(root, { recursive: true });
   await Config.loadSecrets(root);
   let config: Config;
@@ -214,6 +221,7 @@ export async function setup(
   } finally {
     store.close();
   }
+  if (options.discordBot) await configureDiscord(config, options.discordPort);
   return config;
 }
 export async function doctor(

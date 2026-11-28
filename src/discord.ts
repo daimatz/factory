@@ -85,19 +85,32 @@ export async function registerCommands(config: Config) {
     throw new UserError(
       'Discord の application_id / guild_id / channel_id と Bot トークンを設定してください',
     );
-  const rest = new REST({ version: '10', timeout: 15000 }).setToken(token);
-  const existing = (await rest.get(
-    Routes.applicationGuildCommands(d.application_id, d.guild_id),
-  )) as { id: string; name: string }[];
+  await registerGuildCommands(
+    d.application_id,
+    d.guild_id,
+    new REST({ version: '10', timeout: 15000 }).setToken(token),
+  );
+}
+
+export type DiscordAPI = Pick<REST, 'get' | 'post' | 'patch'>;
+export async function registerGuildCommands(
+  applicationId: string,
+  guildId: string,
+  rest: DiscordAPI,
+) {
+  const existing = (await rest.get(Routes.applicationGuildCommands(applicationId, guildId))) as {
+    id: string;
+    name: string;
+  }[];
   const command = commands()[0]!,
     found = existing.find((c) => c.name === 'factory');
   // Preserve commands owned by other integrations using the same application.
   if (found)
-    await rest.patch(Routes.applicationGuildCommand(d.application_id, d.guild_id, found.id), {
+    await rest.patch(Routes.applicationGuildCommand(applicationId, guildId, found.id), {
       body: command,
     });
   else
-    await rest.post(Routes.applicationGuildCommands(d.application_id, d.guild_id), {
+    await rest.post(Routes.applicationGuildCommands(applicationId, guildId), {
       body: command,
     });
 }
