@@ -56,6 +56,8 @@ factory doctor --verify && factory resume && factory serve
 
 `--ai claude` / `--ai opencode` も指定できます。初回に `--ai` を省略すると、利用可能な CLI が一つなら自動選択し、複数なら端末で選びます。LLM が README・言語設定・依存関係・CI を読み、根拠付きで install / build / test / lint と必須検証を提案します。新規 repo は確定できた設定を保存します。不明点がある場合は補足して再検出します。
 
+OpenCode の対話画面で選んだモデルは Factory に引き継がれません。OpenCode Go の MiniMax M3.1 Flash を使う場合は `--ai opencode --ai-model opencode-go/minimax-m3.1-flash` を指定します。別モデルの ID は `opencode models` で確認できます。[OpenCode のモデル設定とエラーの確認](docs/configuration.md#ai) を参照してください。
+
 **既存 repo の設定をやり直す場合**も、YAML を手で書く必要はありません。同じ `FACTORY_ROOT` で実行します。
 
 ```sh
@@ -98,6 +100,8 @@ setup は再実行できます。必須検証が設定済みの repo は保持�
 6. 実装 PR を承認するか、明示的に有効にした自動マージの条件を満たすとマージします。GitHub の必須レビュー・チェックも必要です。設計マージでは Issue を閉じず、実装完了時に閉じます。
 
 承認は Issue の入力内容と PR の SHA に結び付けます。要件、PR、基準ブランチ、環境の変更は対応する承認・レビュー・検証を再評価します。古い Discord ボタンは適用できません。
+
+Discord から AI モデルを変えるには `/factory model model:opencode-go/minimax-m3.1-flash` を使います。`/factory model` で現在値を確認でき、`profile:reviewer` を付ければレビュー用だけを変更できます。変更はプロジェクト全体に保存され、再起動なしで反映します。未完了 Task は停止し、`/factory resume` で再開すると設計から再評価します。[モデル変更の対象と反映](docs/configuration.md#discord) を参照してください。
 
 自動マージは既定で **無効** です。有効化しても、初期版は許可された Markdown / txt / rst の通常ファイルに限定します。差分量、リスク、受け入れ条件、最新の検証、GitHub 側の基準ブランチ最新化の必須設定を確認します。認証、CI、依存関係、設計書、実行ファイル、シンボリックリンクなどは自動承認しません。
 

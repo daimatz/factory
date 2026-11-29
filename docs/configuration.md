@@ -1,6 +1,6 @@
 # 接続・設定リファレンス
 
-設定は setup で生成します。スキーマは `src/config.ts` です。対象 repo の作業 PR 内の設定を Factory のポリシーとして採用しません。AI・基準ブランチなどのプロジェクト設定を変更した場合は、サーバーを再起動し、実行中 Task を再開して条件を再評価します。
+設定は setup で生成します。スキーマは `src/config.ts` です。対象 repo の作業 PR 内の設定を Factory のポリシーとして採用しません。AI・基準ブランチなどのプロジェクト設定を手動編集や CLI で変更した場合は、サーバーを再起動し、既存 Task を再開して条件を再評価します。Discord の `/factory model` によるモデル変更は起動中のサーバーへ直接反映します。
 
 ## 保存先
 
@@ -142,8 +142,19 @@ Guilds / GuildMessages intent を使います。本文の受付は Bot へのメ
 | 回答・補足 | `/factory reply task:F-... message:回答` |
 | 修正要求 | `/factory changes task:F-... message:修正内容` |
 | 停止・再開・取消 | `/factory pause`、`/factory resume`、`/factory cancel` |
+| 現在の AI モデル | `/factory model`、`/factory model profile:reviewer` |
+| AI モデルの変更 | `/factory model model:opencode-go/minimax-m3.1-flash` |
+| レビュー用だけ変更 | `/factory model profile:reviewer model:opencode-go/minimax-m3.1-flash` |
 
 Task スレッド内では `task` を省略できます。承認は最新の進捗メッセージのボタンを使います。
+
+モデル変更の対象は **この Factory のプロジェクト全体** です。Task スレッドから操作しても対象は変わりません。`profile` を省略すると標準の `author` と `reviewer`、指定するとその既存プロファイルだけを変更します。標準設定では `author` が設計・実装、`reviewer` が独立レビューを担当します。独自のプロファイル名も指定でき、repo ごとの割当は変えません。作成用とレビュー用の CLI が異なる場合は、モデル ID の取り違えを防ぐため `profile` が必須です。
+
+モデルだけを `config/factory.yaml` に保存し、起動中の Factory に反映します。CLI の種類・認証・予算設定は保持します。Codex / Claude Code / OpenCode に対応し、`command` アダプターでは外部コマンド側でモデルを設定してください。モデル ID の形式と CLI の起動を確認しますが、利用権限や残り利用枠は次の AI 呼び出しで確認します。
+
+新規 Task は変更後のモデルを使います。**未完了の既存 Task はすべて停止し、`/factory resume task:F-...` で再開すると設計から再評価します。** 既存のレビュー・検証・承認を使って続行することはありません。古いローカル成果物と判断履歴は残り、未マージの旧 PR は再開後に終了します。完了・取消・却下済み Task と Factory 全体の停止状態は変更しません。同じモデルの再指定や同じ操作の再配信では、追加の停止や設定の巻き戻しを行いません。変更者・変更前後のモデルと、各 AI 実行で指定したプロファイル・モデルを記録します。
+
+この機能を含む Factory に更新した後、サービスを一度再起動するとコマンドが登録されます。その後のモデル変更では再起動不要です。コマンドの再登録だけを行う場合は `factory discord-register` を使えます。
 
 ## AI
 
@@ -157,7 +168,21 @@ Factory を動かすユーザーで AI CLI をインストール・認証して�
 
 初回の `setup --ai claude` などで選択すると、`author` と `reviewer` に保存します。省略時はインストール済み CLI が一つなら自動選択し、複数なら対話端末で選択します。非対話実行では `--ai` を明示します。既存設定は選択を引き継ぎます。CLI 不在は GitHub App の作成などに進む前に案内します。
 
-`--ai-model` を省略すると選んだ CLI のモデル設定を使います。OpenCode では一時的な作業ディレクトリからも利用できるよう、ユーザー共通のプロバイダー設定・認証を用意してください。プロジェクト内だけで指定していたモデルは `--ai-model provider/model` で明示できます。CLI の起動確認と認証確認は別で、認証・モデルの利用可否は設定検出の実際の AI 呼び出しで確認します。
+`--ai-model` を省略すると選んだ CLI の既定のモデル設定を使います。**OpenCode の対話画面で選んだモデルは、そのセッションだけの選択であり Factory には引き継がれません。** [OpenCode のモデル選択仕様](https://opencode.ai/docs/models/) に従い、`--ai-model provider/model` で固定するか、ユーザー共通の `opencode.json(c)` の `model` に保存してください。Factory は新しいセッションを使い、既存の会話を継続しません。
+
+例えば OpenCode Go の MiniMax M3.1 Flash は次のように指定します。プロバイダーを含む ID は `opencode models` で確認できます。
+
+```sh
+# 同じユーザーで、Factory と同じ起動方式・モデルを確認する
+opencode run --standalone --model opencode-go/minimax-m3.1-flash hello
+
+factory setup --project auto-tsume --repo daimatz/auto-tsume \
+  --ai opencode --ai-model opencode-go/minimax-m3.1-flash
+```
+
+OpenCode では一時的な作業ディレクトリからも利用できるよう、ユーザー共通のプロバイダー設定・認証を用意してください。プロジェクト内だけで指定していた設定や、共有サーバーだけに渡した環境変数は引き継がれません。CLI の起動確認と認証確認は別で、認証・モデルの利用可否は設定検出の実際の AI 呼び出しで確認します。
+
+`provider.free-limit` / HTTP 429 は OpenCode 側の無料枠制限です。Factory はエラー種別・HTTP ステータス・再試行目安・指定モデルを表示します。同じモデルを明示した上の `hello` でも失敗する場合は、利用プロバイダーの認証と利用枠を確認してください。モデルを明示してもプロバイダー側の制限が解除されるわけではありません。
 
 ```yaml
 ai:
@@ -237,6 +262,8 @@ factory setup --redetect
 新規 repo の設定は、必須検証が確定できた場合に保存します。既存設定への変更は、対話確認・`--apply`・`--yes` のいずれかで反映します。setup の再実行時も、必須検証が空なら再検出の対象になります。質問が残る場合や必須検証が決まらない場合は成功扱いにせず、`--hint` に補足して再検出します。
 
 設定案は `data/configure/<alias>.json` に保存し、反映前に元の設定と GitHub の最新の基準ブランチを照合します。検出後に変わっていれば再検出が必要です。同名コマンドの既存 `env` は保持し、確認画面では値を伏せます。`configure --ai` / `--ai-model` は反映時に `author` / `reviewer` も更新します。手動で追加した AI プロファイルや repo の割当は保持します。設計・承認・自動マージ・GitHub 必須チェックと VM の構築手順は検出対象に含めません。
+
+以前の版では `setup --ai-model` による設定の項目順の違いを、内容の変更と誤判定する不具合がありました。「検出時からプロジェクト設定が変更されています」で止まった場合、修正版に更新後、同じ `FACTORY_ROOT` で `factory configure <repo> --apply` を実行すると保存済みの案を利用できます。実際に設定や基準ブランチが変わった場合は引き続き再検出を求めます。
 
 保存後は `factory doctor --verify` で別の作業 clone にて実際のコマンドを実行します。Python の仮想環境・依存パッケージもそこで使用できるよう、`install` と `test` の実行環境を合わせます。VM に必要なランタイムは `environment.yaml` / bootstrap に記録してください。失敗した doctor は停止状態を維持するため、修正して成功したら `factory resume` します。起動済みのサービスは AI 設定変更後に再起動してください。
 
