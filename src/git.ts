@@ -30,12 +30,12 @@ export class Git {
       timeout: 300,
     });
   }
-  async clone(repo: Repository): Promise<void> {
+  async clone(repo: Repository, signal?: AbortSignal): Promise<void> {
     const dest = this.config.repoDir(repo);
     await mkdir(path.dirname(dest), { recursive: true });
     try {
       await access(path.join(dest, '.git'));
-      await this.command(dest, ['fetch', '--prune', 'origin'], undefined, true);
+      await this.command(dest, ['fetch', '--prune', 'origin'], signal, true);
     } catch (e) {
       try {
         await access(dest);
@@ -46,7 +46,7 @@ export class Git {
       await this.command(
         this.config.root,
         ['clone', '--no-hardlinks', `https://github.com/${repo.github}.git`, dest],
-        undefined,
+        signal,
         true,
       );
     }

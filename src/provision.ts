@@ -5,6 +5,7 @@ import { Config } from './config.js';
 import { Store } from './store.js';
 import { run } from './process.js';
 import { redact, UserError } from './util.js';
+import { failureEvidence, RecoveryFailure } from './recovery.js';
 
 const argv = z.array(z.string()).min(1);
 export const dependencySchema = z
@@ -79,7 +80,17 @@ export async function applyHostDependencies(
   signal?: AbortSignal,
 ) {
   for (const dependency of dependencies) {
-    if ((await checkDependency(config, dependency, signal)).code === 0) {
+    let checked;
+    try {
+      checked = await checkDependency(config, dependency, signal);
+    } catch (e) {
+      if (signal?.aborted) throw e;
+      const id = store.run(null, 'dependency', { group, dependency });
+      const error = `依存性の確認コマンドに失敗しました: ${dependency.name}\n${failureEvidence(e)}`;
+      store.finishRun(id, 'failed', { group, dependency, error });
+      throw new RecoveryFailure(error, 'repair');
+    }
+    if (checked.code === 0) {
       process.stdout.write(`${group} / ${dependency.name}: 導入済み\n`);
       continue;
     }
@@ -112,7 +123,8 @@ export async function applyHostDependencies(
       store.finishRun(id, 'completed', { group, dependency, log });
     } catch (e) {
       store.finishRun(id, 'failed', { group, dependency, log, error: redact(String(e)) });
-      throw e;
+      if (signal?.aborted) throw e;
+      throw new RecoveryFailure(failureEvidence(e), 'repair');
     }
   }
 }

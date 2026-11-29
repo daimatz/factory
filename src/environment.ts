@@ -233,6 +233,7 @@ export async function applyEnvironmentSteps(
   config: Config,
   store: Store,
   signal?: AbortSignal,
+  dependencyGroup?: string,
 ): Promise<EnvironmentStatus> {
   const env = parse(
     await readFile(
@@ -259,11 +260,25 @@ export async function applyEnvironmentSteps(
     if (result.code !== 0) throw new UserError(`環境構築に失敗しました: ${script}`);
   }
   for (const [group, dependencies] of Object.entries(validated.dependency_setups))
-    await applyHostDependencies(config, store, group, dependencies, signal);
+    if (!dependencyGroup || group === dependencyGroup)
+      await applyHostDependencies(config, store, group, dependencies, signal);
   const status = await environmentStatus(config, store, signal);
   if (signal?.aborted) throw new UserError('環境構築は停止されました');
-  if (status.checks.some((c) => !c.ok))
-    throw new UserError('構築後のツールの版が環境定義と一致しません');
+  const failed = status.checks.filter((c) => !c.ok);
+  if (failed.length) {
+    const otherGroups = Object.keys(validated.dependency_setups).filter(
+      (g) => g !== dependencyGroup,
+    );
+    if (
+      dependencyGroup &&
+      failed.every((c) => otherGroups.some((g) => c.name.startsWith(g + ' / ')))
+    )
+      return { ...status, valid: false };
+    throw new UserError(
+      '構築後のツールの版が環境定義と一致しません: ' +
+        failed.map((c) => `${c.name}: ${c.actual}`).join('\n'),
+    );
+  }
   if ((await config.environmentHash()) !== revision)
     throw new UserError('適用中に環境定義が変わりました');
   store.set('environment.applied', revision);

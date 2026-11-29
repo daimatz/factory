@@ -2,7 +2,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import { AIProfile } from './config.js';
 import { AgentResult, Phase, Task } from './types.js';
-import { UserError } from './util.js';
+import { RecoveryFailure } from './recovery.js';
 import { runAIJSON } from './ai-cli.js';
 
 export const resultSchema = z
@@ -99,7 +99,7 @@ export class Agent implements AgentPort {
     });
     const validated = resultSchema.safeParse(result.value);
     if (!validated.success)
-      throw new UserError(`AI の結果形式が不正です: ${validated.error.message}`);
+      throw new RecoveryFailure(`AI の結果形式が不正です: ${validated.error.message}`, 'repair');
     return { result: validated.data, milliseconds: result.milliseconds, log: result.log };
   }
 }

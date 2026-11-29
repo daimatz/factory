@@ -9,7 +9,17 @@ import { approved, autoMergeReasons, reviewPassed } from './policy.js';
 import { run, stopInterruptedProcesses } from './process.js';
 import { newRevision, Service } from './service.js';
 import { Phase, Pull, State, Task, terminal } from './types.js';
-import { confined, errorMessage, hash, inside, now, processEnv, UserError } from './util.js';
+import {
+  atomicWrite,
+  confined,
+  errorMessage,
+  hash,
+  inside,
+  now,
+  processEnv,
+  UserError,
+} from './util.js';
+import { failureEvidence, recoveryAction, recoveryDecision, RecoveryFailure } from './recovery.js';
 
 class Superseded extends Error {}
 export class Engine {
@@ -123,14 +133,9 @@ export class Engine {
         current.state !== 'paused' &&
         !(e instanceof Superseded)
       ) {
-        const retryable =
-          (e instanceof GitHubError && e.retryable) ||
-          (e instanceof TypeError && /fetch|network/i.test(e.message)) ||
-          ['EIO', 'EAGAIN', 'EBUSY', 'EMFILE', 'ENFILE', 'ENOENT'].includes(
-            (e as NodeJS.ErrnoException).code ?? '',
-          );
+        const action = recoveryAction(e, controller.signal);
         const attempts = (current.retry?.attempts ?? 0) + 1;
-        if (retryable && attempts <= 3) {
+        if (recoveryDecision(action, attempts - 1, 3) === 'retry') {
           current.retry = {
             attempts,
             due: Math.max(
@@ -143,6 +148,24 @@ export class Engine {
             current.state,
             `接続を再試行します (${attempts}/3): ${errorMessage(e)}`,
           );
+        } else if (action === 'repair') {
+          const phase: Phase = current.state.startsWith('design') ? 'design' : 'implementation';
+          const revision = current[phase];
+          const decision = recoveryDecision(
+            action,
+            revision.iterations,
+            current.config.review.max_fix_iterations,
+          );
+          revision.feedback = failureEvidence(e);
+          revision.iterations++;
+          this.store.event(current.id, 'recovery', `${decision}: ${revision.feedback}`);
+          if (decision === 'repair')
+            this.save(
+              current,
+              current.state,
+              '失敗の証拠から AI の作業を修復します: ' + revision.feedback,
+            );
+          else this.block(current, '修復回数上限に達しました: ' + revision.feedback);
         } else this.block(current, errorMessage(e));
       }
     } finally {
@@ -391,12 +414,15 @@ export class Engine {
     const changes = await this.git.changes(dir, revision.baseSha);
     if (phase === 'design') {
       if (!changes.includes(this.designPath(task)))
-        throw new UserError('設計書が作成・更新されていません');
+        throw new RecoveryFailure(
+          '設計書が作成・更新されていません。指定された場所に設計書を作成してください',
+          'repair',
+        );
       if (changes.some((f) => !f.startsWith(task.config.design.directory.replace(/\/$/, '') + '/')))
         throw new UserError('設計 PR に許可された設計書以外の変更が含まれています');
       const design = await readFile(inside(dir, this.designPath(task)), 'utf8');
-      if (design.trim().length < 100) throw new UserError('設計書が不足しています');
-    } else if (!changes.length) throw new UserError('実装差分がありません');
+      if (design.trim().length < 100) throw new RecoveryFailure('設計書が不足しています', 'repair');
+    } else if (!changes.length) throw new RecoveryFailure('実装差分がありません', 'repair');
     revision.sha = await this.git.commit(
       dir,
       `factory: ${phase} ${task.repo}#${task.issueNumber}`,
@@ -569,7 +595,13 @@ export class Engine {
       }
       revision.iterations++;
       revision.feedback = JSON.stringify(result);
-      if (revision.iterations > task.config.review.max_fix_iterations) {
+      if (
+        recoveryDecision(
+          'repair',
+          revision.iterations - 1,
+          task.config.review.max_fix_iterations,
+        ) === 'exhausted'
+      ) {
         this.store.save(task);
         throw new UserError('AI レビューの修正回数上限に達しました');
       }
@@ -657,11 +689,21 @@ export class Engine {
           log,
         });
       } catch (e) {
-        this.store.finishRun(runId, 'failed', { name, log, error: errorMessage(e) });
-        this.store.change(task.id, (t) => {
-          t.activeMilliseconds += Date.now() - started;
-        });
-        throw e;
+        if (!signal.aborted && (e as NodeJS.ErrnoException).code === 'ENOENT') {
+          result = {
+            code: 127,
+            stdout: '',
+            stderr: errorMessage(e),
+            milliseconds: Date.now() - started,
+          };
+          await atomicWrite(log, failureEvidence(e));
+        } else {
+          this.store.finishRun(runId, 'failed', { name, log, error: errorMessage(e) });
+          this.store.change(task.id, (t) => {
+            t.activeMilliseconds += Date.now() - started;
+          });
+          throw e;
+        }
       }
       task.activeMilliseconds += result.milliseconds;
       results.push({ name, code: result.code, log });
@@ -700,7 +742,13 @@ export class Engine {
     if (!passed) {
       revision.iterations++;
       revision.feedback = `検証に失敗しました。ログを確認して修正してください: ${JSON.stringify(results)}`;
-      if (revision.iterations > task.config.review.max_fix_iterations) {
+      if (
+        recoveryDecision(
+          'repair',
+          revision.iterations - 1,
+          task.config.review.max_fix_iterations,
+        ) === 'exhausted'
+      ) {
         this.store.save(task);
         throw new UserError('検証の修正回数上限に達しました');
       }
@@ -935,7 +983,10 @@ export class Engine {
     delete revision.review;
     delete task.verification;
     this.store.save(task);
-    if (revision.iterations > task.config.review.max_fix_iterations)
+    if (
+      recoveryDecision('repair', revision.iterations - 1, task.config.review.max_fix_iterations) ===
+      'exhausted'
+    )
       throw new UserError('CI の修正回数上限に達しました: ' + failures.join('\n'));
     this.save(
       task,

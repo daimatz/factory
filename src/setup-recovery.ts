@@ -1,0 +1,432 @@
+import path from 'node:path';
+import { createInterface } from 'node:readline/promises';
+import { setTimeout as delay } from 'node:timers/promises';
+import { stringify } from 'yaml';
+import { type AIProfile, Config, type Repository } from './config.js';
+import {
+  applyConfiguration,
+  assertProposalFresh,
+  proposeConfiguration,
+  savedProposal,
+  type DetectionRunner,
+  type Proposal,
+} from './configure.js';
+import { readDependencyPlan, reviewDependencies } from './dependencies.js';
+import { Git } from './git.js';
+import { GitHub } from './github.js';
+import { Store } from './store.js';
+import { lock, run } from './process.js';
+import {
+  failureEvidence,
+  recoveryAction,
+  recoveryDecision,
+  RecoveryFailure,
+  type RecoveryState,
+  withRecoverySignal,
+} from './recovery.js';
+import { hash, redact, UserError } from './util.js';
+
+type Confirmation = {
+  kind: 'configuration' | 'investigation' | 'installation';
+  repair: boolean;
+  text: string;
+};
+export type SetupRecoveryOptions = {
+  detect?: boolean;
+  profile?: AIProfile;
+  aiHash?: string;
+  hint?: string;
+  configYes?: boolean;
+  installYes?: boolean;
+  resetRecovery?: boolean;
+  git?: Git;
+  runner?: DetectionRunner;
+  signal?: AbortSignal;
+  confirm?: (request: Confirmation) => Promise<boolean>;
+  skipCompleted?: boolean;
+  applied?: boolean;
+  required?: boolean;
+};
+type Observation = { argv: string[]; cwd: string; code: number; stdout: string; stderr: string };
+type Session = {
+  state: RecoveryState;
+  mode: 'detect' | 'proposal' | 'install';
+  repairs: number;
+  calls: number;
+  error?: string;
+  observations: Observation[];
+  failedPlans: string[];
+  pending?: string;
+  selection?: { ai: Config['value']['ai']; aiHash: string; hint?: string };
+};
+const repairLimit = 3,
+  callLimit = 8;
+
+export async function recoverSetup(
+  config: Config,
+  repo: Repository,
+  options: SetupRecoveryOptions = {},
+) {
+  const unlock = await lock(path.join(config.dataDir, `setup-recovery-${repo.alias}.lock`));
+  const store = new Store(path.join(config.dataDir, 'factory.sqlite'));
+  try {
+    return await withRecoverySignal(async (signal) => {
+      const key = 'setup.recovery:' + repo.alias;
+      const old = store.get<Session | undefined>(key, undefined);
+      const session: Session =
+        !old || old.state === 'completed' || options.resetRecovery
+          ? {
+              state: 'running',
+              mode: options.detect ? 'detect' : 'install',
+              repairs: 0,
+              calls: 0,
+              observations: [],
+              failedPlans: [],
+            }
+          : old;
+      if (options.detect) {
+        session.mode = 'detect';
+        delete session.pending;
+      }
+      if (options.applied) {
+        session.mode = 'install';
+        delete session.pending;
+      }
+      if (!session.selection || options.detect || options.applied)
+        session.selection = {
+          ai: structuredClone(config.value.ai),
+          aiHash: options.aiHash ?? config.aiHash(),
+          hint: options.hint,
+        };
+      else config.value.ai = structuredClone(session.selection.ai);
+      let previousFailure = false;
+      if (!old && !options.detect && !options.applied) {
+        const plan = await readDependencyPlan(config, repo);
+        const last = store.dependencyRuns(repo.alias, repo.github)[0];
+        const rc = await config.repoConfig(repo);
+        if (
+          plan &&
+          last?.status === 'failed' &&
+          ((last.kind === 'dependency' &&
+            last.body.dependency &&
+            plan.dependencies.some((d) => hash(d) === hash(last.body.dependency))) ||
+            (last.kind === 'dependency-install' &&
+              last.body.sha === plan.sha &&
+              last.body.command &&
+              rc.commands.install &&
+              hash(last.body.command) === hash(rc.commands.install.argv)))
+        ) {
+          session.mode = 'detect';
+          session.repairs = 1;
+          session.error = failureEvidence(last.body.error ?? '保存済みの依存導入が失敗しています');
+          session.failedPlans.push(
+            hash({ commands: rc.commands, dependencies: plan.dependencies, observations: [] }),
+          );
+          previousFailure = true;
+        }
+      }
+      const save = (state: RecoveryState) => {
+        session.state = state;
+        store.set(key, session);
+        store.event(
+          null,
+          'recovery',
+          `${repo.alias}: ${state} (修復 ${session.repairs}/${repairLimit}, AI ${session.calls}/${callLimit})${session.error ? '\n' + session.error : ''}`,
+        );
+      };
+      const git = options.git ?? new Git(config, new GitHub(config));
+      let initial = !previousFailure;
+      const initialInstallYes =
+        options.installYes && (options.detect || options.applied || session.mode === 'install');
+      const confirm = async (kind: Confirmation['kind'], text: string, yes = false) => {
+        if (signal.aborted) throw new RecoveryFailure('処理は停止されました', 'cancelled');
+        save('awaiting_approval');
+        if (yes && initial) return true;
+        if (options.confirm) return options.confirm({ kind, repair: session.repairs > 0, text });
+        if (!process.stdin.isTTY) return false;
+        const prompt = createInterface({ input: process.stdin, output: process.stdout });
+        try {
+          return /^y(es)?$/i.test((await prompt.question(text + ' [y/N] ', { signal })).trim());
+        } finally {
+          prompt.close();
+        }
+      };
+      const pending = () => {
+        process.stdout.write(`確認待ちの状態を保存しました。続行: factory deps ${repo.alias}\n`);
+        return false;
+      };
+      try {
+        for (;;) {
+          try {
+            if (signal.aborted) throw new RecoveryFailure('処理は停止されました', 'cancelled');
+            if (session.state === 'exhausted')
+              throw new UserError(
+                `復旧上限に達しています。履歴を確認し、factory deps ${repo.alias} --reset-recovery で新しい試行を開始してください`,
+              );
+            if (session.mode === 'detect') {
+              if ((await Config.load(config.root, false)).aiHash() !== session.selection.aiHash)
+                throw new UserError(
+                  '復旧中に AI 設定が変わりました。factory configure で再検出してください',
+                );
+              if (session.calls >= callLimit) {
+                save('exhausted');
+                throw new UserError('設定検出・調査の AI 呼び出し上限に達しました');
+              }
+              await git.clone(repo, signal);
+              session.calls++;
+              save(session.repairs ? 'repairing' : 'investigating');
+              const proposal = await proposeConfiguration(config, repo, {
+                profile: options.profile ?? config.value.ai.profiles.author!,
+                git,
+                runner: options.runner,
+                aiHash: session.selection.aiHash,
+                hint: session.selection.hint,
+                signal,
+                recovery: {
+                  error: session.error,
+                  observations: session.observations,
+                  repairs_remaining: repairLimit - session.repairs,
+                },
+              });
+              session.mode = 'proposal';
+              session.pending = hash(proposal);
+              save('awaiting_approval');
+            }
+            if (session.mode === 'proposal') {
+              const proposal = await savedProposal(config, repo);
+              if (!proposal) {
+                throw new UserError(
+                  '保存した復旧案がありません。factory configure で再検出してください',
+                );
+              } else {
+                if (hash(proposal) !== session.pending)
+                  throw new UserError(
+                    '保存した復旧案が変更されています。factory configure で再検出してください',
+                  );
+                if (proposal.detection.questions.length) {
+                  session.error = proposal.detection.questions.join('\n');
+                  save('waiting_input');
+                  process.stdout.write(
+                    `回答が必要です: ${session.error}\nfactory configure ${repo.alias} --hint "回答" で続行してください。\n`,
+                  );
+                  return false;
+                }
+                if (proposal.detection.investigation?.length) {
+                  process.stdout.write(
+                    '原因調査のコマンド（Factory ユーザーで実行）:\n' +
+                      redact(stringify(proposal.detection.investigation)),
+                  );
+                  if (
+                    !(await confirm(
+                      'investigation',
+                      'この調査を実行し、結果から修正案を作成しますか?',
+                    ))
+                  )
+                    return pending();
+                  session.observations = [
+                    ...session.observations,
+                    ...(await investigate(config, repo, proposal, git, store, signal)),
+                  ].slice(-12);
+                  while (Buffer.byteLength(JSON.stringify(session.observations)) > 65536)
+                    session.observations.shift();
+                  session.mode = 'detect';
+                  delete session.pending;
+                  initial = false;
+                  save('investigating');
+                  continue;
+                }
+                if (!proposal.detection.required_commands.length)
+                  throw new RecoveryFailure(
+                    '必須の検証がありません。検証方法を提案するか、未確定の要件を質問してください',
+                    'repair',
+                  );
+                const fingerprint = hash({
+                  commands: proposal.config.commands,
+                  dependencies: proposal.detection.dependencies,
+                  observations: session.observations,
+                });
+                if (session.failedPlans.includes(fingerprint))
+                  throw new RecoveryFailure(
+                    '失敗した案が新しい調査結果なしに繰り返されています。実機の仕様を調査し、原因を解消する案に修正してください',
+                    'repair',
+                  );
+                process.stdout.write(`設定案を確認してください: ${proposal.detection.summary}\n`);
+                process.stdout.write(
+                  redact(
+                    stringify({
+                      commands: Object.fromEntries(
+                        Object.entries(proposal.config.commands).map(([name, command]) => [
+                          name,
+                          {
+                            ...command,
+                            env: Object.fromEntries(
+                              Object.keys(command.env).map((key) => [key, '[設定済み]']),
+                            ),
+                          },
+                        ]),
+                      ),
+                      dependencies: proposal.detection.dependencies,
+                      verification: proposal.config.verification,
+                    }),
+                  ),
+                );
+                if (
+                  !(await confirm('configuration', 'この設定案を反映しますか?', options.configYes))
+                )
+                  return pending();
+                await applyConfiguration(config, repo, git, hash(proposal), signal);
+                session.selection.ai = structuredClone(config.value.ai);
+                session.selection.aiHash = config.aiHash();
+                delete session.pending;
+                session.mode = 'install';
+                save('running');
+              }
+            }
+            save('running');
+            const ready = await reviewDependencies(config, repo, {
+              git,
+              signal,
+              skipCompleted: options.skipCompleted && initial,
+              required: options.required,
+              confirm: () =>
+                confirm(
+                  'installation',
+                  '依存性を確認し、不足分の導入と repo の install を実行しますか?',
+                  initialInstallYes,
+                ),
+            });
+            if (!ready) {
+              save('awaiting_approval');
+              return pending();
+            }
+            delete session.error;
+            save('completed');
+            return true;
+          } catch (error) {
+            session.error = failureEvidence(error);
+            const action = recoveryAction(error, signal);
+            const decision = recoveryDecision(action, session.repairs, repairLimit);
+            if (decision === 'cancelled') {
+              save('cancelled');
+              throw error;
+            }
+            if (decision === 'human' || decision === 'exhausted' || session.state === 'exhausted') {
+              if (session.state !== 'exhausted')
+                save(decision === 'exhausted' ? 'exhausted' : 'waiting_input');
+              throw new UserError(
+                `${session.error}\n${session.state === 'exhausted' ? `復旧上限に達しました。履歴と原因を確認後、factory deps ${repo.alias} --reset-recovery で新しい試行を開始できます。` : `条件を解消したら factory deps ${repo.alias} で続行できます。`}`,
+              );
+            }
+            session.repairs++;
+            initial = false;
+            if (decision === 'retry') {
+              const due =
+                (error as { retryAt?: number }).retryAt ?? Date.now() + 1000 * session.repairs;
+              if (due > Date.now() + 30000) {
+                save('waiting_input');
+                throw new UserError(
+                  `${session.error}\n再試行可能時刻: ${new Date(due).toISOString()}`,
+                );
+              }
+              save('running');
+              await delay(Math.max(0, due - Date.now()), undefined, { signal });
+              continue;
+            }
+            if (session.mode === 'install') {
+              const rc = await config.repoConfig(repo);
+              const plan = await readDependencyPlan(config, repo);
+              session.failedPlans.push(
+                hash({
+                  commands: rc.commands,
+                  dependencies: plan?.dependencies ?? [],
+                  observations: session.observations,
+                }),
+              );
+            }
+            session.mode = 'detect';
+            delete session.pending;
+            save('repairing');
+            process.stdout.write(
+              `失敗の証拠から調査・修正案を作成します (${session.repairs}/${repairLimit})。変更したコマンドは再承認後に実行します。\n`,
+            );
+          }
+        }
+      } finally {
+        if (signal.aborted) save('cancelled');
+      }
+    }, options.signal);
+  } finally {
+    store.close();
+    await unlock();
+  }
+}
+
+async function investigate(
+  config: Config,
+  repo: Repository,
+  proposal: Proposal,
+  git: Git,
+  store: Store,
+  signal: AbortSignal,
+): Promise<Observation[]> {
+  const unlockConfig = await lock(path.join(config.dataDir, 'configure.lock'));
+  try {
+    const unlock = await lock(path.join(config.dataDir, 'maintenance.lock'));
+    const wasPaused = store.get('paused', false);
+    store.set('paused', true);
+    try {
+      await assertProposalFresh(config, repo, proposal, git, signal);
+      if (store.get<number>('worker.heartbeat', 0) > Date.now() - 15000)
+        throw new UserError('実行中の処理が停止してから調査を再開してください');
+      const results: Observation[] = [];
+      for (const probe of proposal.detection.investigation) {
+        const cwd = probe.cwd === 'host' ? config.root : config.repoDir(repo);
+        const id = store.run(null, 'investigation', { repository: repo.github, probe });
+        const log = path.join(config.dataDir, 'logs', `investigation-${id}.log`);
+        try {
+          let result;
+          try {
+            result = await run(probe.argv, {
+              cwd,
+              signal,
+              timeout: probe.timeout_seconds,
+              log,
+              maxOutputBytes: 128 * 1024,
+            });
+          } catch (e) {
+            if (signal.aborted) throw e;
+            if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+            result = { code: 127, stdout: '', stderr: failureEvidence(e) };
+          }
+          const observation = {
+            argv: probe.argv,
+            cwd: probe.cwd,
+            code: result.code,
+            stdout: redact(result.stdout).slice(0, 32768),
+            stderr: redact(result.stderr).slice(-8192),
+          };
+          results.push(observation);
+          store.finishRun(id, result.code === 0 ? 'completed' : 'failed', {
+            repository: repo.github,
+            observation,
+            log,
+          });
+        } catch (e) {
+          store.finishRun(id, 'failed', {
+            repository: repo.github,
+            error: failureEvidence(e),
+            log,
+          });
+          throw e;
+        }
+      }
+      await assertProposalFresh(config, repo, proposal, git, signal);
+      if (!wasPaused) store.set('paused', false);
+      return results;
+    } finally {
+      await unlock();
+    }
+  } finally {
+    await unlockConfig();
+  }
+}

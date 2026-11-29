@@ -9,6 +9,7 @@ import { Store } from './store.js';
 import { lock, run } from './process.js';
 import { applyEnvironmentSteps, profileEnvironment } from './environment.js';
 import { validateDependencies, type Dependency } from './provision.js';
+import { failureEvidence, RecoveryFailure } from './recovery.js';
 import {
   atomicWrite,
   confined,
@@ -121,7 +122,7 @@ export async function dependencyContext(config: Config, repo: Repository) {
   };
 }
 
-async function loadPlan(config: Config, repo: Repository) {
+export async function readDependencyPlan(config: Config, repo: Repository) {
   const raw = await readOptional(dependencyPlanFile(config, repo));
   if (!raw) return undefined;
   const plan = parse(raw) as DependencyPlan;
@@ -162,7 +163,7 @@ export async function reviewDependencies(
     required?: boolean;
   } = {},
 ): Promise<boolean> {
-  const plan = await loadPlan(config, repo);
+  const plan = await readDependencyPlan(config, repo);
   if (!plan) {
     if (options.required)
       throw new UserError(
@@ -256,7 +257,7 @@ async function executePlan(
   try {
     const latest = await Config.load(config.root, false);
     const currentRepo = latest.repository(repo.alias);
-    const plan = await loadPlan(latest, currentRepo);
+    const plan = await readDependencyPlan(latest, currentRepo);
     if (!plan || hash(plan) !== hash(approved))
       throw new UserError(
         '確認中に依存セットアップ案が変わりました。factory deps を再実行してください',
@@ -270,7 +271,7 @@ async function executePlan(
       if (signal.aborted) throw new UserError('依存セットアップは停止されました');
       if (store.get<number>('worker.heartbeat', 0) > Date.now() - 15000)
         throw new UserError('実行中の処理が停止してから再実行してください。新規処理は停止しました');
-      await git.clone(currentRepo);
+      await git.clone(currentRepo, signal);
       const sha = await git.command(
         latest.repoDir(currentRepo),
         ['rev-parse', `refs/remotes/origin/${currentRepo.base_branch}`],
@@ -297,7 +298,7 @@ async function executePlan(
       env.dependency_setups[repo.alias] = plan.dependencies;
       await atomicWrite(envFile, stringify(env));
       store.event(null, 'dependency', `${repo.alias}: 依存セットアップを承認しました`);
-      await applyEnvironmentSteps(latest, store, signal);
+      const environment = await applyEnvironmentSteps(latest, store, signal, repo.alias);
       if (rc.commands.install && workspace) {
         const cmd = rc.commands.install;
         const id = store.run(null, 'dependency-install', {
@@ -340,7 +341,8 @@ async function executePlan(
             log,
             error: redact(String(e)),
           });
-          throw e;
+          if (signal.aborted) throw e;
+          throw new RecoveryFailure(failureEvidence(e), 'repair');
         }
       }
       store.set('dependency.setup:' + repo.alias, {
@@ -349,18 +351,18 @@ async function executePlan(
         workspace,
         completed_at: now(),
       });
-      if (!wasPaused) store.set('paused', false);
+      if (!wasPaused && environment.valid) store.set('paused', false);
       process.stdout.write(
         `${repo.alias}: 依存セットアップが完了しました。factory doctor --verify でビルド・テストを確認してください。\n`,
       );
-      if (wasPaused)
+      if (wasPaused || !environment.valid)
         process.stdout.write(
           'Factory は停止中です。確認後に factory resume で再開してください。\n',
         );
     } catch (e) {
       store.event(null, 'dependency', `${repo.alias}: ${redact(String(e))}`);
       process.stderr.write(
-        `依存セットアップは完了していません。Factory は停止中です。\n同じ手順を再試行: factory deps ${repo.alias}\n失敗ログを使って手順を見直す: factory configure ${repo.alias}\n`,
+        '依存セットアップの失敗を記録しました。完了するまで Factory の実行を停止します。\n',
       );
       throw e;
     } finally {

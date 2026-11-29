@@ -25,8 +25,7 @@ import { states } from './types.js';
 import { configureGitHubApp } from './github-setup.js';
 import { configureDiscord } from './discord-setup.js';
 import { checkAI, selectAI } from './ai-cli.js';
-import { proposeConfiguration, reviewConfiguration } from './configure.js';
-import { reviewDependencies } from './dependencies.js';
+import { recoverSetup } from './setup-recovery.js';
 
 export function repoName(input: string): string {
   const name = input
@@ -59,6 +58,7 @@ export async function setup(
     hint?: string;
     yes?: boolean;
     installDeps?: boolean;
+    resetRecovery?: boolean;
   },
 ): Promise<Config> {
   if (options.githubApp && options.connect === false)
@@ -204,31 +204,24 @@ export async function setup(
   } finally {
     store.close();
   }
-  let pending = false;
-  for (const { repo, fresh: newRepo } of detectionTargets) {
-    const proposal = await proposeConfiguration(config, repo, {
-      profile: config.value.ai.profiles.author!,
-      hint: options.hint,
-      git,
-    });
-    if (!(await reviewConfiguration(config, repo, proposal, options.yes || newRepo, git)))
-      pending = true;
-  }
-  if (pending)
-    throw new UserError(
-      '未反映の設定案があります。表示された factory configure <repo> --apply で反映してください',
-    );
   let dependenciesReady = true;
   if (options.connect !== false && !options.restore)
-    for (const repo of config.value.repositories)
+    for (const repo of config.value.repositories) {
+      const target = detectionTargets.find((t) => t.repo.alias === repo.alias);
       if (
-        !(await reviewDependencies(config, repo, {
-          yes: options.installDeps,
+        !(await recoverSetup(config, repo, {
+          detect: !!target,
+          profile: config.value.ai.profiles.author!,
+          hint: options.hint,
+          configYes: options.yes || target?.fresh,
+          installYes: options.installDeps,
+          resetRecovery: options.resetRecovery,
           git,
-          skipCompleted: true,
+          skipCompleted: !target,
         }))
       )
         dependenciesReady = false;
+    }
   // Re-detection must be able to replace a failed approved plan before it is replayed.
   // If the replacement was declined, do not fall back to executing the old plan.
   if (!options.restore && dependenciesReady) {

@@ -6,6 +6,7 @@ import { stringify } from 'yaml';
 import type { AIProfile, Config } from './config.js';
 import { checked, run } from './process.js';
 import { atomicWrite, inside, processEnv, redact, uid, UserError } from './util.js';
+import { RecoveryFailure } from './recovery.js';
 
 export const aiProviders = ['codex', 'claude', 'opencode'] as const;
 export type AIProvider = (typeof aiProviders)[number];
@@ -324,8 +325,12 @@ export async function runAIJSON(profile: AIProfile, input: JSONRun) {
     try {
       if (profile.adapter === 'claude') {
         const response = JSON.parse(result.stdout);
-        if (response.is_error || !response.structured_output)
-          throw new Error('Missing structured_output');
+        if (response.is_error)
+          throw new RecoveryFailure(
+            `Claude Code が実行を完了できませんでした。認証・利用枠を確認してください。ログ: ${log}`,
+            'human',
+          );
+        if (!response.structured_output) throw new Error('Missing structured_output');
         value = response.structured_output;
       } else if (profile.adapter === 'opencode') value = parseOpenCodeOutput(result.stdout);
       else {
@@ -339,8 +344,12 @@ export async function runAIJSON(profile: AIProfile, input: JSONRun) {
         }
         value = JSON.parse(raw);
       }
-    } catch {
-      throw new UserError(`AI の最終結果が有効な JSON ではありません。ログ: ${log}`);
+    } catch (e) {
+      if (e instanceof RecoveryFailure) throw e;
+      throw new RecoveryFailure(
+        `AI の最終結果が有効な JSON ではありません。ログ: ${log}\n出力: ${redact(result.stdout).slice(-4096)}`,
+        'repair',
+      );
     }
     await atomicWrite(output, JSON.stringify(value, null, 2));
     return { value, milliseconds: result.milliseconds, log };
