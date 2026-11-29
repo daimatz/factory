@@ -328,7 +328,7 @@ factory configure auto-tsume --ai opencode --ai-model opencode-go/minimax-m3.1-f
 # 保存済みの手順を表示して確認し、導入を実行・再試行する
 factory deps auto-tsume
 
-# 取得不能なパッケージなど、手順を修正する必要がある場合（失敗ログを自動で渡す）
+# 要件を追加して設定案を作り直す場合（失敗ログも自動で渡す）
 factory configure auto-tsume
 
 # 非対話で設定の更新と導入を両方許可する
@@ -347,7 +347,13 @@ factory doctor --verify && factory resume
 
 例えば CI の `setup-python` が Python 3.12 を指定していても、VM の apt 配布元に `python3.12` が存在するとは限りません。LLM には失敗した配布方法の原因を見直し、必要なランタイムの版を勝手に下げず、VM と新しい作業 clone で使える導入方法を提案するよう指示します。追加の条件は `--hint` で渡せます。`setup --redetect` は古い VM 導入手順を再実行する前に案を見直し、修正案の反映・実行を保留した場合は古い手順も実行しません。
 
-保存先は `config/dependencies/<alias>.yaml` です。確認中に案が変わった場合や、検出後に repo 設定・基準ブランチが変わった場合は実行を止めます。再試行は同じ案を使い、各確認コマンドが成功する依存性は導入をスキップします。VM の手順は Factory のルートで実行し、`requires_sudo: true` の `install_argv` 全体を sudo で昇格します。root で実行中なら sudo は挟みません。対話実行のパスワード入力は sudo が直接処理し、非対話実行は sudo の認証が必要なら失敗します。確認コマンドと repo の `install` は Factory を操作しているユーザーで実行します。
+`setup` / `configure` / `deps` は共通の復旧処理を使います。導入や導入後の確認に失敗したら、同じ操作内で AI に原因調査・修正を依頼します。`investigation` として実機のコマンド調査が提案された場合は、理由・argv・実行場所を表示し、承認後に Factory ユーザーで実行して実測結果をモデルへ返します。LLM 自体には検出時のコマンド実行権限を与えません。検出器の JSON・スキーマ不正も修復対象にします。
+
+変更後の設定・導入コマンドには新しい承認が必要です。最初の `--yes` / `--install-deps` を、失敗後に生成された案へ流用しません。非対話では案と再開位置を保存して終了し、`factory deps <repo>` で確認から再開します。保存済み設定案だけを明示的に適用する `configure --apply` も利用できます。質問には `configure --hint "回答"` で答えます。旧版の導入失敗が保存されている場合も、同じ失敗案を実行する前に修復へ入れます。
+
+修復は最大3回、調査を含む AI 呼び出しは最大8回です。失敗した案を新しい調査結果なしに再実行せず、同じ案を繰り返す回答も上限に数えます。試行数、失敗、調査結果、承認待ち・回答待ち・取消・完了の状態を保持します。上限到達後の再開は履歴を確認して `factory deps <repo> --reset-recovery` を指定します。この指定は導入への承認にはなりません。1回の AI 実行は従来どおり最大600秒、調査は1コマンド最大60秒・1案6件、モデルへ渡す調査結果は合計64 KiBまでです。
+
+保存先は `config/dependencies/<alias>.yaml` です。確認中に案が変わった場合や、検出後に repo 設定・基準ブランチが変わった場合は実行を止めます。再実行時に各確認コマンドが成功する依存性は導入をスキップし、新しい案を承認した場合はその手順へ切り替えます。VM の手順は Factory のルートで実行し、`requires_sudo: true` の `install_argv` 全体を sudo で昇格します。root で実行中なら sudo は挟みません。対話実行のパスワード入力は sudo が直接処理し、非対話実行は sudo の認証が必要なら失敗します。確認コマンドと repo の `install` は Factory を操作しているユーザーで実行します。
 
 実行時は開発処理を一時停止します。既存 Run が動いていれば停止を待ってから `factory deps` を再実行してください。失敗や中断では停止状態を維持し、ログを `data/logs/dependency-*.log` / `dependency-install-*.log` に残します。成功後も、それ以前から停止中だった場合は `factory resume` が必要です。repo の `install` は新しい作業 clone で実行するため、Task や `doctor --verify` でもそれぞれの clone に依存を導入します。
 
