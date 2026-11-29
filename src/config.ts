@@ -20,7 +20,7 @@ export const githubRepository = z
   .refine((name) => name.split('/').every((p) => p !== '.' && p !== '..'), 'owner/repo が不正です');
 const profile = z
   .object({
-    adapter: z.enum(['codex', 'command']).default('codex'),
+    adapter: z.enum(['codex', 'claude', 'opencode', 'command']).default('codex'),
     argv: z.array(z.string()).optional(),
     model: z.string().optional(),
     credential_env: z.string().optional(),

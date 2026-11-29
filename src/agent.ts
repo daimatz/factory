@@ -1,10 +1,9 @@
-import { readFile, mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
 import { AIProfile } from './config.js';
 import { AgentResult, Phase, Task } from './types.js';
-import { run } from './process.js';
-import { atomicWrite, processEnv, UserError } from './util.js';
+import { UserError } from './util.js';
+import { runAIJSON } from './ai-cli.js';
 
 export const resultSchema = z
   .object({
@@ -57,12 +56,7 @@ export class Agent implements AgentPort {
     artifactDir: string,
     signal: AbortSignal,
   ): Promise<AgentOutput> {
-    await mkdir(artifactDir, { recursive: true });
-    const output = path.join(artifactDir, 'result.json'),
-      schema = path.join(artifactDir, 'schema.json'),
-      log = path.join(artifactDir, 'agent.log');
     const jsonSchema = z.toJSONSchema(resultSchema); // All providers share the same validated final result.
-    await atomicWrite(schema, JSON.stringify(jsonSchema, null, 2));
     const prompt = [
       'You are a software factory worker. Follow repository AGENTS.md and README. Output only the required JSON object at the end.',
       'Do not push, merge, open PRs, access credentials, or change Factory configuration. The orchestrator performs GitHub operations. Do not modify .git. Work only in the assigned workspace.',
@@ -89,61 +83,23 @@ export class Agent implements AgentPort {
         2,
       ),
     ].join('\n\n');
-    let argv: string[];
-    if (profile.adapter === 'codex') {
-      argv = [
-        'codex',
-        'exec',
-        '--ephemeral',
-        '--color',
-        'never',
-        '--sandbox',
-        input.review ? 'read-only' : 'workspace-write',
-        '--output-schema',
-        schema,
-        '--output-last-message',
-        output,
-      ];
-      if (profile.model) argv.push('--model', profile.model);
-      argv.push('-');
-    } else {
-      if (!profile.argv?.length) throw new UserError('command AI アダプターには argv が必要です');
-      argv = profile.argv;
-    }
-    const extra: Record<string, string> = {
-      FACTORY_RESULT_FILE: output,
-      FACTORY_SCHEMA_FILE: schema,
-      FACTORY_PHASE: input.phase,
-      FACTORY_REVIEW: String(input.review),
-    };
-    if (profile.credential_env && process.env[profile.credential_env])
-      extra[profile.credential_env] = process.env[profile.credential_env]!;
-    const result = await run(argv, {
+    const result = await runAIJSON(profile, {
       cwd: input.workspace,
-      input: prompt,
-      timeout: profile.timeout_seconds,
+      artifactDir,
+      prompt,
+      schema: jsonSchema,
+      mode: input.review ? 'review' : 'write',
+      readDirectories: input.references.map((reference) => reference.path),
       signal,
-      log,
-      env: processEnv({ ...input.environment, ...extra }),
+      env: {
+        ...input.environment,
+        FACTORY_PHASE: input.phase,
+        FACTORY_REVIEW: String(input.review),
+      },
     });
-    if (result.code !== 0)
-      throw new UserError(`AI 実行が失敗しました (${result.code})。ログ: ${log}`);
-    let raw: string;
-    try {
-      raw = await readFile(output, 'utf8');
-    } catch {
-      if (profile.adapter !== 'command') throw new UserError('AI の最終結果がありません');
-      raw = result.stdout;
-    }
-    let value: unknown;
-    try {
-      value = JSON.parse(raw);
-    } catch {
-      throw new UserError('AI の結果が JSON ではありません');
-    }
-    const validated = resultSchema.safeParse(value);
+    const validated = resultSchema.safeParse(result.value);
     if (!validated.success)
       throw new UserError(`AI の結果形式が不正です: ${validated.error.message}`);
-    return { result: validated.data, milliseconds: result.milliseconds, log };
+    return { result: validated.data, milliseconds: result.milliseconds, log: result.log };
   }
 }
