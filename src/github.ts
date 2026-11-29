@@ -2,7 +2,7 @@ import { createSign } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { Config, RepoConfig } from './config.js';
-import { Comment, FileChange, Gate, Issue, Pull } from './types.js';
+import { Comment, DesignFeedback, FileChange, Gate, Issue, Pull } from './types.js';
 import { hash, readOptional, redact, UserError } from './util.js';
 
 export function githubAppJwt(appId: string, key: string): string {
@@ -53,6 +53,7 @@ export class GitHubError extends UserError {
 export class GitHub {
   private cached?: { token: string; expires: number };
   private limited?: GitHubError;
+  private readonly validators = new Map<string, { etag: string; value: unknown }>();
   constructor(
     public config: Config,
     private fetcher: typeof fetch = fetch,
@@ -88,8 +89,10 @@ export class GitHub {
     endpoint: string,
     body?: unknown,
     token?: string,
+    revalidate = false,
   ): Promise<T> {
     if (this.limited?.retryAt && Date.now() < this.limited.retryAt) throw this.limited;
+    const cached = revalidate ? this.validators.get(endpoint) : undefined;
     const response = await this.fetcher(
       this.config.value.github.api_url.replace(/\/$/, '') + endpoint,
       {
@@ -102,10 +105,12 @@ export class GitHub {
           'X-GitHub-Api-Version': '2022-11-28',
           'Content-Type': 'application/json',
           'User-Agent': 'factory/0.1',
+          ...(cached ? { 'If-None-Match': cached.etag } : {}),
         },
         body: body === undefined ? undefined : JSON.stringify(body),
       },
     );
+    if (response.status === 304 && cached) return cached.value as T;
     if (!response.ok) {
       const message = await response.text();
       const error = new GitHubError(
@@ -119,14 +124,27 @@ export class GitHub {
       throw error;
     }
     if (response.status === 204) return undefined as T;
-    return (await response.json()) as T;
+    const value = (await response.json()) as T;
+    if (revalidate) {
+      const etag = response.headers.get('etag');
+      this.validators.delete(endpoint);
+      if (etag) {
+        if (this.validators.size >= 256)
+          this.validators.delete(this.validators.keys().next().value!);
+        this.validators.set(endpoint, { etag, value });
+      }
+    }
+    return value;
   }
-  async pages<T>(endpoint: string, key?: string): Promise<T[]> {
+  async pages<T>(endpoint: string, key?: string, revalidate = false): Promise<T[]> {
     const all: T[] = [];
     for (let page = 1; page <= 100; page++) {
       const value = await this.request<any>(
         'GET',
         `${endpoint}${endpoint.includes('?') ? '&' : '?'}per_page=100&page=${page}`,
+        undefined,
+        undefined,
+        revalidate,
       );
       const rows = key ? value[key] : value;
       if (!Array.isArray(rows)) throw new UserError('GitHub のページ応答が不正です');
@@ -151,7 +169,7 @@ export class GitHub {
     return i;
   }
   comments(repo: string, n: number) {
-    return this.pages<Comment>(`/repos/${repo}/issues/${n}/comments`);
+    return this.pages<Comment>(`/repos/${repo}/issues/${n}/comments`, undefined, true);
   }
   createIssue(repo: string, title: string, body: string, labels: string[]) {
     return this.request<Issue>('POST', `/repos/${repo}/issues`, { title, body, labels });
@@ -238,15 +256,23 @@ export class GitHub {
       draft,
     });
   }
-  async ready(repo: string, pr: Pull) {
+  async ready(_repo: string, pr: Pull) {
     if (!pr.draft) return;
+    await this.setDraft(pr, false);
+  }
+  async draft(_repo: string, pr: Pull) {
+    if (pr.draft) return;
+    await this.setDraft(pr, true);
+  }
+  private async setDraft(pr: Pull, draft: boolean) {
     if (!pr.node_id) throw new UserError('PR の node_id がありません');
+    const mutation = draft ? 'convertPullRequestToDraft' : 'markPullRequestReadyForReview';
     const result = await this.request<any>('POST', '/graphql', {
-      query:
-        'mutation($id:ID!){markPullRequestReadyForReview(input:{pullRequestId:$id}){pullRequest{id}}}',
+      query: `mutation($id:ID!){${mutation}(input:{pullRequestId:$id}){pullRequest{isDraft}}}`,
       variables: { id: pr.node_id },
     });
-    if (result.errors) throw new UserError(JSON.stringify(result.errors));
+    if (result.errors || result.data?.[mutation]?.pullRequest?.isDraft !== draft)
+      throw new UserError('GitHub で PR のレビュー状態を変更できませんでした');
   }
   closePull(repo: string, n: number) {
     return this.request('PATCH', `/repos/${repo}/pulls/${n}`, { state: 'closed' });
@@ -255,7 +281,48 @@ export class GitHub {
     return this.pages<FileChange>(`/repos/${repo}/pulls/${n}/files`);
   }
   reviews(repo: string, n: number) {
-    return this.pages<any>(`/repos/${repo}/pulls/${n}/reviews`);
+    return this.pages<any>(`/repos/${repo}/pulls/${n}/reviews`, undefined, true);
+  }
+  async designFeedback(repo: string, n: number, relayedIds: number[]): Promise<DesignFeedback[]> {
+    const [comments, reviews, inline] = await Promise.all([
+      this.comments(repo, n),
+      this.reviews(repo, n),
+      this.pages<
+        Comment & {
+          pull_request_review_id: number;
+          path: string;
+          line?: number;
+          original_line?: number;
+        }
+      >(`/repos/${repo}/pulls/${n}/comments`, undefined, true),
+    ]);
+    const human = (c: Comment) => c.user?.login && c.user.type !== 'Bot';
+    const feedback: DesignFeedback[] = [];
+    for (const c of comments)
+      if ((human(c) || relayedIds.includes(c.id)) && c.body.trim())
+        feedback.push({ id: `comment:${c.id}`, author: c.user.login, body: c.body });
+    for (const r of reviews)
+      if (
+        human(r) &&
+        (r.state === 'CHANGES_REQUESTED' || (r.state === 'COMMENTED' && r.body?.trim()))
+      )
+        feedback.push({
+          id: `review:${r.id}`,
+          author: r.user.login,
+          body: r.body ?? '',
+          ...(r.state === 'CHANGES_REQUESTED' ? { changeRequest: String(r.id) } : {}),
+        });
+    const pending = new Set(reviews.filter((r) => r.state === 'PENDING').map((r) => r.id));
+    for (const c of inline)
+      if (human(c) && !pending.has(c.pull_request_review_id) && c.body.trim())
+        feedback.push({
+          id: `inline:${c.id}`,
+          author: c.user.login,
+          body: c.body,
+          path: c.path,
+          line: c.line ?? c.original_line,
+        });
+    return feedback;
   }
   async approval(
     repo: string,

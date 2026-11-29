@@ -272,6 +272,7 @@ export class Engine {
     const fresh = await this.github.pull(task.repo, revision.pr!);
     if (fresh.head.sha !== revision.sha)
       throw new UserError('基準ブランチの同期中に PR が更新されました');
+    await this.github.draft(task.repo, fresh);
     revision.sha = await this.git.head(dir);
     revision.approvalAfter = now();
     delete revision.review;
@@ -396,6 +397,11 @@ export class Engine {
       throw new UserError('承認済み・マージ済みの設計が必要です');
     const dir = await this.prepare(task, phase, signal),
       revision = task[phase];
+    if (revision.pr) {
+      const pr = await this.github.pull(task.repo, revision.pr);
+      if (pr.state !== 'open') throw new UserError('作業 PR が close されています');
+      await this.github.draft(task.repo, pr);
+    }
     this.store.save(task);
     if (phase === 'implementation') await access(inside(dir, this.designPath(task)));
     const result = await this.executeAgent(task, phase, false, dir, signal);
@@ -457,7 +463,7 @@ export class Engine {
       repo.base_branch,
       `[${phase === 'design' ? '設計' : '実装'}] ${task.issue.title}`,
       `${link} ${task.repo}#${task.issueNumber}\n\n${result.summary}\n\n設計: ${task.design.url ?? this.designPath(task)}\n\n[Factory](${this.config.value.server.public_url}/?task=${task.id})\n\n<!-- factory:task:${task.id}:${phase}:${revision.number} -->`,
-      phase === 'implementation',
+      true,
     );
     if (pr.state !== 'open') throw new UserError('作業 PR が close されています');
     revision.pr = pr.number;
@@ -480,7 +486,9 @@ export class Engine {
     this.save(
       task,
       phase === 'design' ? 'design_reviewing' : 'verifying',
-      phase === 'design' ? '設計 PR を作成しました' : '実装 PR を作成しました',
+      phase === 'design'
+        ? '設計の Draft PR を AI がレビューします'
+        : '実装の Draft PR を検証します',
     );
   }
   private async askOnIssue(task: Task, state: 'designing' | 'implementing', questions: string[]) {
@@ -533,6 +541,7 @@ export class Engine {
         'PR が手動で close されています。GitHub で reopen してから再開してください',
       );
     if (pr.head.sha !== revision.sha) {
+      await this.github.draft(task.repo, pr);
       revision.approvalAfter = now();
       revision.sha = pr.head.sha;
       delete revision.review;
@@ -557,6 +566,7 @@ export class Engine {
       delete revision.approval;
       if (phase === 'implementation') delete task.verification;
       await this.guard(task, signal);
+      await this.github.draft(task.repo, pr);
       await this.git.push(dir, revision.branch, signal);
       this.save(
         task,
@@ -585,6 +595,7 @@ export class Engine {
     }
     if (await this.git.dirty(dir))
       throw new UserError('レビュー前に未 commit の作業が残っています');
+    await this.github.draft(task.repo, pr);
     const result = await this.executeAgent(task, phase, true, dir, signal);
     await this.guard(task, signal);
     const fresh = await this.github.pull(task.repo, revision.pr!);
@@ -616,11 +627,11 @@ export class Engine {
       if (phase === 'design' && result.questions.length) {
         task.designClarificationAsked = true;
         task.previousState = 'designing';
+        revision.feedback = '設計 PR で回答を求めた事項\n' + result.questions.join('\n');
         this.save(
           task,
           'clarifying',
-          '設計 PR の確認事項に Issue・Web UI・Discord から回答してください\n\n' +
-            result.questions.join('\n'),
+          '設計 PR のコメントで回答してください\n\n' + result.questions.join('\n'),
         );
         return;
       }
@@ -647,6 +658,9 @@ export class Engine {
       );
       return;
     }
+    await this.guard(task, signal);
+    revision.approvalAfter = now();
+    await this.github.ready(task.repo, fresh);
     if (phase === 'design') {
       await this.github.status(
         task.repo,
@@ -662,7 +676,11 @@ export class Engine {
         'pending',
         '人間の設計承認待ち',
       );
-      this.save(task, 'awaiting_design_approval', '設計 PR を確認して承認してください');
+      this.save(
+        task,
+        'awaiting_design_approval',
+        'AI レビュー完了。GitHub の設計 PR でレビューしてください',
+      );
     } else {
       const env = await environmentStatus(this.config, this.store);
       const reasons = autoMergeReasons(
@@ -790,7 +808,6 @@ export class Engine {
       this.save(task, 'implementing', '検証失敗を修正します');
       return;
     }
-    await this.github.ready(task.repo, pr);
     this.save(task, 'implementation_reviewing', 'ローカル検証が成功しました');
   }
   private async waitApproval(task: Task, phase: Phase, signal: AbortSignal) {
@@ -805,6 +822,7 @@ export class Engine {
       );
       return;
     }
+    if (pr.draft) return;
     if (await this.humanChanges(task, phase, signal)) return;
     const actor = await this.github.approval(
       task.repo,
@@ -832,14 +850,25 @@ export class Engine {
   private async merge(task: Task, phase: Phase, signal: AbortSignal) {
     const pr = await this.currentPull(task, phase, signal);
     if (!pr) return;
+    if (pr.draft) return;
     if (await this.fixChecks(task, phase, signal)) return;
     if (await this.humanChanges(task, phase, signal)) return;
     if (!reviewPassed(task, phase)) throw new UserError('最新の AI レビューがありません');
     let automatic = false;
     if (phase === 'design') {
       await this.checkDesignFiles(task, pr);
-      if (!approved(task, 'design')) {
-        this.save(task, 'awaiting_design_approval', '設計承認が必要です');
+      if (
+        !approved(task, 'design') ||
+        task.design.approval?.source !== 'github' ||
+        !(await this.github.approval(
+          task.repo,
+          pr.number,
+          pr.head.sha,
+          task.design.approvalAfter ?? task.createdAt,
+        ))
+      ) {
+        delete task.design.approval;
+        this.save(task, 'awaiting_design_approval', 'GitHub の設計 PR で承認してください');
         return;
       }
     } else {
@@ -957,11 +986,6 @@ export class Engine {
         return;
       }
       this.save(task, 'completed', '実装 PR をマージしました');
-      await this.internalComment(
-        task,
-        `実装が完了しました。\n\n${task.implementation.url}`,
-        'completed',
-      );
     }
   }
   private async internalComment(task: Task, message: string, key: string) {

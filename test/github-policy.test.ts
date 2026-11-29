@@ -43,6 +43,47 @@ const github = () =>
       projectSchema.parse({ version: 1, project: { name: 'policy' } }),
     ),
   );
+test('設計 PR の人間のコメントを取り込み、AI 投稿・承認本文・未提出レビューを入力から外す', async () => {
+  const user = { login: 'human', type: 'User' };
+  const bot = { login: 'factory[bot]', type: 'Bot' };
+  const responses: Record<string, unknown> = {
+    '/repos/acme/web/issues/10/comments': [
+      { id: 1, user, body: '会話コメント' },
+      { id: 2, user: bot, body: 'AI レビューの結果' },
+      { id: 3, user: bot, body: 'Discord で受け付けた回答' },
+    ],
+    '/repos/acme/web/pulls/10/reviews': [
+      { id: 4, user, state: 'COMMENTED', body: 'レビュー総評' },
+      { id: 5, user, state: 'CHANGES_REQUESTED', body: '' },
+      { id: 6, user, state: 'APPROVED', body: '承認の補足' },
+      { id: 7, user, state: 'PENDING', body: '未提出の案' },
+    ],
+    '/repos/acme/web/pulls/10/comments': [
+      { id: 8, user, body: 'この行を変更', pull_request_review_id: 5, path: 'design.md', line: 42 },
+      { id: 9, user, body: '未提出の行コメント', pull_request_review_id: 7, path: 'design.md' },
+    ],
+  };
+  let conditional = 0;
+  const gh = new GitHub(github().config, async (input, init) => {
+    const endpoint = new URL(String(input)).pathname;
+    assert.ok(endpoint in responses);
+    if (new Headers(init?.headers).get('If-None-Match') === '"test-revision"') {
+      conditional++;
+      return new Response(null, { status: 304 });
+    }
+    return Response.json(responses[endpoint], { headers: { etag: '"test-revision"' } });
+  });
+  gh.token = async () => 'offline-test';
+  const feedback = await gh.designFeedback('acme/web', 10, [3]);
+  assert.deepEqual(
+    feedback.map(({ id }) => id),
+    ['comment:1', 'comment:3', 'review:4', 'review:5', 'inline:8'],
+  );
+  assert.equal(feedback[3]?.changeRequest, '5');
+  assert.equal(feedback[4]?.line, 42);
+  assert.deepEqual(await gh.designFeedback('acme/web', 10, [3]), feedback);
+  assert.equal(conditional, 3);
+});
 test('必須 CI の欠落・失敗・別 App のチェックはマージを許可しない', async () => {
   const gh = github(),
     config = repoSchema.parse({

@@ -81,6 +81,7 @@ export class Agent implements AgentPort {
             ...comment,
             factory_generated: input.internalCommentIds?.includes(comment.id) ?? false,
           })),
+          design_pr_feedback: input.task.designFeedback,
           phase: input.phase,
           review: input.review,
           feedback: input.feedback,

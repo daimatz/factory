@@ -77,7 +77,7 @@ GitHub App を使う場合は `GITHUB_TOKEN` を設定せず、`secrets/github.j
 | Metadata: read | repo 情報 |
 | Contents: read/write | clone、push、マージ |
 | Issues: read/write | Issue、コメント、ラベル |
-| Pull requests: read/write | PR、レビュー取得、Draft 解除 |
+| Pull requests: read/write | PR、レビュー取得、Draft の切り替え |
 | Commit statuses: read/write | Factory の判定を公開 |
 | Checks: read | GitHub CI の結果 |
 | Administration: read | branch protection の確認 |
@@ -89,6 +89,8 @@ GitHub の必須レビューには GitHub 上のレビューが必要です。Di
 公開する commit status は `factory/ai-review`、`factory/verification`、`factory/design-approval`、`factory/implementation-approval`、`factory/policy` です。承認 status は対応する設計 / 実装フェーズだけで発行します。両方の PR に同じ承認 status を必須指定しないでください。policy は Factory 内部の条件で、GitHub の CI・レビュー条件も別に確認します。
 
 既定の `sync_mode: polling` は `poll_interval_seconds`（既定 60 秒）で同期し、Webhook 受付は無効です。Webhook を使う場合は `github.sync_mode: webhook`、署名用秘密値を設定し、`POST /webhooks/github` へ配信します。Issue / comment / PR / review / check / status のイベントを購読できます。署名・配信 ID を確認し、受信すると次の同期タイミング（通常 2 秒以内）に反映します。取りこぼしは `reconcile_interval_seconds`（既定 900 秒）で照合します。起動時は両方式とも同期します。実行中 Task の承認・副作用直前の照合は同期間隔とは別に実行します。受信には VM 側の HTTPS 経路が必要です。
+
+設計 PR のコメントを即時同期するには、`issue_comment`（通常コメント）、`pull_request_review`（レビュー）、`pull_request_review_comment`（行コメント）を購読します。
 
 ## Discord
 
@@ -146,7 +148,7 @@ Guilds / GuildMessages intent を使います。本文の受付は Bot へのメ
 | AI モデルの変更 | `/factory model model:opencode-go/minimax-m3.1-flash` |
 | レビュー用だけ変更 | `/factory model profile:reviewer model:opencode-go/minimax-m3.1-flash` |
 
-Task スレッド内では `task` を省略できます。承認は最新の進捗メッセージのボタンを使います。
+Task スレッド内では `task` を省略できます。設計承認は通知に表示された GitHub の設計 PR で行います。実装承認は最新の進捗メッセージのボタンも使えます。設計中の `reply` は設計 PR があればその PR に転記されます。
 
 モデル変更の対象は **この Factory のプロジェクト全体** です。Task スレッドから操作しても対象は変わりません。`profile` を省略すると標準の `author` と `reviewer`、指定するとその既存プロファイルだけを変更します。標準設定では `author` が設計・実装、`reviewer` が独立レビューを担当します。独自のプロファイル名も指定でき、repo ごとの割当は変えません。作成用とレビュー用の CLI が異なる場合は、モデル ID の取り違えを防ぐため `profile` が必須です。
 

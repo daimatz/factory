@@ -63,7 +63,7 @@ export function commands() {
   command.addSubcommand((s) =>
     s
       .setName('reply')
-      .setDescription('補足・回答を Issue コメントに反映')
+      .setDescription('補足・回答を GitHub に保存（設計中は設計 PR）')
       .addStringOption((o) => o.setName('message').setDescription('補足・回答').setRequired(true))
       .addStringOption((o) => o.setName('task').setDescription('Task ID')),
   );
@@ -388,17 +388,18 @@ export class DiscordBot {
       .slice(0, 1900);
   }
   private buttons(task: Task) {
-    const actions = ['awaiting_design_approval', 'awaiting_implementation_approval'].includes(
-      task.state,
-    )
-      ? ['approve', 'changes']
-      : ['paused', 'blocked', 'clarifying'].includes(task.state)
-        ? ['resume']
-        : ['completed', 'cancelled', 'rejected'].includes(task.state)
-          ? []
-          : ['pause'];
+    const actions =
+      task.state === 'awaiting_design_approval'
+        ? []
+        : task.state === 'awaiting_implementation_approval'
+          ? ['approve', 'changes']
+          : ['paused', 'blocked', 'clarifying'].includes(task.state)
+            ? ['resume']
+            : ['completed', 'cancelled', 'rejected'].includes(task.state)
+              ? []
+              : ['pause'];
     if (!actions.length) return [];
-    const revision = task[task.state === 'awaiting_design_approval' ? 'design' : 'implementation'];
+    const revision = task[!task.design.mergedSha ? 'design' : 'implementation'];
     const row = new ActionRowBuilder<ButtonBuilder>();
     for (const action of actions) {
       const key = hash({

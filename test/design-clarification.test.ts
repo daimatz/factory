@@ -50,10 +50,13 @@ test('レビューで本当に必要な判断は設計 PR で見え、回答・�
   t.after(f.close);
   const task = await f.service.start('web#1');
   const question = '変更後に既存データを移行してよいか判断が必要です';
-  f.agent.hook = async (input) =>
-    input.review && !input.task.comments.some((c) => c.user.login === 'human')
+  f.agent.hook = async (input) => {
+    if (!input.review && input.task.designFeedback?.length)
+      assert.ok(input.feedback?.includes(question));
+    return input.review && !input.task.designFeedback?.length
       ? { ...result, questions: [question] }
       : result;
+  };
   const waiting = await advance(f, task.id, 'clarifying');
   assert.ok(waiting.design.pr);
   assert.match(f.github.reports[0].body, /人の判断が必要な事項/);
@@ -68,7 +71,14 @@ test('レビューで本当に必要な判断は設計 PR で見え、回答・�
     /承認待ちではありません/,
   );
 
-  answer(f, 201, '既存データは移行しないでください');
+  f.github.pullComments.set(waiting.design.pr!, [
+    {
+      id: 201,
+      body: '不要です',
+      user: { login: 'human', type: 'User' },
+      updated_at: new Date().toISOString(),
+    },
+  ]);
   const updated = await f.service.refresh(task.id);
   assert.equal(updated.state, 'designing');
   const reviewed = await advance(f, task.id, 'awaiting_design_approval');
@@ -101,4 +111,32 @@ test('設計書を作れない場合の Issue への質問は一度で、回答�
   assert.equal(repairing.design.iterations, 1);
   assert.match(repairing.design.feedback ?? '', /設計書にまとめ/);
   assert.equal(f.github.commentValues.filter((c) => c.key?.includes(':questions:')).length, 1);
+});
+
+test('設計への Discord 回答は PR に一度だけ転記し、Issue の案内とラベルは工程ごとに更新しない', async (t) => {
+  const f = await fixture();
+  t.after(f.close);
+  const task = await f.service.start('web#1');
+  f.github.issueValue.labels = [{ name: 'manual-triage' }, { name: 'factory:status:designing' }];
+  await advance(f, task.id, 'design_reviewing');
+  await f.service.syncProgress(task.id);
+  const issueNotes = structuredClone(f.github.commentValues);
+  const labels = structuredClone(f.github.issueValue.labels);
+  const published = f.store.task(task.id).publishedState;
+  const reviewed = await advance(f, task.id, 'awaiting_design_approval');
+  await approve(f, reviewed);
+  for (let i = 0; i < 2; i++)
+    await f.service.reply(task.id, '既存仕様を維持', 'discord:human', 'design-reply');
+  const returned = f.store.task(task.id);
+  assert.equal(returned.state, 'designing');
+  assert.equal(returned.design.approval, undefined);
+  assert.notEqual(returned.inputHash, reviewed.inputHash);
+  const notes = f.github.pullComments.get(reviewed.design.pr!)!;
+  assert.equal(notes.length, 1);
+  assert.match(notes[0]!.body, /入力元: discord:human/);
+  assert.match(returned.designFeedback?.[0]?.comments[0]?.body ?? '', /既存仕様を維持/);
+  await f.service.syncProgress(task.id);
+  assert.equal(f.store.task(task.id).publishedState, published);
+  assert.deepEqual(f.github.commentValues, issueNotes);
+  assert.deepEqual(f.github.issueValue.labels, labels);
 });

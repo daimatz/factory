@@ -229,7 +229,15 @@ test('モデル変更後の古い承認ボタンを拒否し、再開で新し�
   t.after(() => bot.stop());
   const task = await f.service.start('web#1');
   const waiting = await advance(f, task.id, 'awaiting_design_approval');
-  const rows = (bot as any).buttons(waiting);
+  assert.deepEqual((bot as any).buttons(waiting), []);
+  f.store.putOperation('discord-action:old-design', 'discord-action', 'pending', {
+    id: waiting.id,
+    action: 'approve',
+    generation: waiting.generation,
+    state: waiting.state,
+    sha: waiting.design.sha,
+    inputHash: waiting.inputHash,
+  });
   await approve(f, waiting);
   assert.ok(f.store.task(task.id).design.approval);
   await f.service.changeModel(model, input('changed'));
@@ -237,7 +245,7 @@ test('モデル変更後の古い承認ボタンを拒否し、再開で新し�
     {},
     {
       isButton: () => true,
-      customId: rows[0].components[0].data.custom_id,
+      customId: 'factory:old-design',
     },
   );
   await (bot as any).interact(button.value);

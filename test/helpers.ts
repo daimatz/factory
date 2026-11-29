@@ -10,7 +10,7 @@ import { Engine } from '../src/engine.js';
 import { checked } from '../src/process.js';
 import { hash } from '../src/util.js';
 import type { AgentInput, AgentPort } from '../src/agent.js';
-import type { Issue, Pull, AgentResult, Task } from '../src/types.js';
+import type { Comment, DesignFeedback, Issue, Pull, AgentResult, Task } from '../src/types.js';
 
 export const result: AgentResult = {
   summary: '要件・設計と実装を確認しました',
@@ -59,13 +59,14 @@ export class FakeGitHub extends GitHub {
     user: { login: 'human', type: 'User' },
   };
   commentValues: any[] = [];
+  pullComments = new Map<number, (Comment & { key?: string })[]>();
   pullValues: Pull[] = [];
   statusValues: any[] = [];
   createdBodies: string[] = [];
   mergeCalls: any[] = [];
   reports: any[] = [];
   gateAllowed = true;
-  approvalActor?: string;
+  approvals = new Map<number, { actor: string; sha: string; at: string }>();
   lostCreate = false;
   createdIssues = 0;
   constructor(
@@ -84,7 +85,7 @@ export class FakeGitHub extends GitHub {
     return [clone(this.issueValue)];
   }
   override async comments(_repo: string, n: number) {
-    return n === 1 ? clone(this.commentValues) : [];
+    return clone(n === 1 ? this.commentValues : (this.pullComments.get(n) ?? []));
   }
   override async createIssue(_repo: string, title: string, body: string) {
     this.createdIssues++;
@@ -96,16 +97,18 @@ export class FakeGitHub extends GitHub {
     return clone(this.issueValue);
   }
   override async commentOnce(_repo: string, n: number, text: string, key: string) {
-    let c = this.commentValues.find((c) => c.key === key);
+    const comments = n === 1 ? this.commentValues : (this.pullComments.get(n) ?? []);
+    let c = comments.find((c) => c.key === key);
     if (!c) {
       c = {
-        id: this.commentValues.length + 1,
+        id: n === 1 ? comments.length + 1 : n * 1000 + comments.length + 1,
         key,
         body: text,
         updated_at: new Date().toISOString(),
         user: { login: 'factory', type: 'Bot' },
       };
-      if (n === 1) this.commentValues.push(c);
+      comments.push(c);
+      if (n !== 1) this.pullComments.set(n, comments);
     }
     return clone(c);
   }
@@ -169,6 +172,9 @@ export class FakeGitHub extends GitHub {
   override async ready(_repo: string, pr: Pull) {
     this.pullValues.find((p) => p.number === pr.number)!.draft = false;
   }
+  override async draft(_repo: string, pr: Pull) {
+    this.pullValues.find((p) => p.number === pr.number)!.draft = true;
+  }
   override async closePull(_repo: string, n: number) {
     this.pullValues.find((p) => p.number === n)!.state = 'closed';
     return {};
@@ -196,8 +202,20 @@ export class FakeGitHub extends GitHub {
         )
       : [];
   }
-  override async approval() {
-    return this.approvalActor;
+  override async approval(_repo: string, n: number, sha: string, after?: string) {
+    const approval = this.approvals.get(n);
+    return approval && approval.sha === sha && (!after || approval.at >= after)
+      ? approval.actor
+      : undefined;
+  }
+  override async designFeedback(
+    repo: string,
+    n: number,
+    relayedIds: number[],
+  ): Promise<DesignFeedback[]> {
+    return (await this.comments(repo, n))
+      .filter((c) => c.user.type !== 'Bot' || relayedIds.includes(c.id))
+      .map((c) => ({ id: 'comment:' + c.id, author: c.user.login, body: c.body }));
   }
   override async reviewReport(_repo: string, n: number, body: string, key: string) {
     this.reports.push({ n, body, key });
@@ -327,7 +345,16 @@ export async function advance(f: Awaited<ReturnType<typeof fixture>>, id: string
   throw new Error('state did not reach ' + target + ': ' + f.store.task(id).state);
 }
 export async function approve(f: Awaited<ReturnType<typeof fixture>>, task: Task) {
-  const rev = task.state === 'awaiting_design_approval' ? task.design : task.implementation;
+  if (task.state === 'awaiting_design_approval') {
+    f.github.approvals.set(task.design.pr!, {
+      actor: 'human',
+      sha: task.design.sha!,
+      at: new Date().toISOString(),
+    });
+    await f.engine.step(task, new AbortController().signal);
+    return f.store.task(task.id);
+  }
+  const rev = task.implementation;
   return f.service.action(task.id, 'approve', {
     actor: 'human',
     source: 'web',

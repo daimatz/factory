@@ -99,6 +99,7 @@ export class Store {
         title: task.issue.title,
         body: task.issue.body,
         comments: task.comments.filter((c) => !internal.has(c.id)),
+        designFeedback: task.designFeedback,
       },
     });
     const old = previous ? entries(previous) : undefined;

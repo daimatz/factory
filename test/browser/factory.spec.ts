@@ -1,5 +1,8 @@
 import { test, expect } from '@playwright/test';
-test('Web UI で設計と実装を承認し、完了とログを確認する', async ({ page, request }, testInfo) => {
+test('設計を GitHub で承認し、Web UI で実装承認・完了・ログを確認する', async ({
+  page,
+  request,
+}, testInfo) => {
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(e.message));
   page.on('console', (m) => {
@@ -12,8 +15,11 @@ test('Web UI で設計と実装を承認し、完了とログを確認する', a
   await page.screenshot({ path: testInfo.outputPath('dashboard.png'), fullPage: true });
   await page.getByRole('button', { name: '詳細', exact: true }).click();
   await expect(page.getByRole('link', { name: '設計 PR ↗' })).toBeVisible();
-  await page.getByRole('button', { name: 'この版を承認', exact: true }).click();
-  await expect(page.locator('.detail-meta')).toContainText('設計マージ待ち');
+  await expect(page.getByRole('link', { name: 'GitHub で設計をレビュー ↗' })).toHaveAttribute(
+    'href',
+    /\/pull\/10$/,
+  );
+  await expect(page.getByRole('button', { name: 'この版を承認', exact: true })).toHaveCount(0);
   expect((await request.post('/test/advance')).ok()).toBeTruthy();
   await page.reload();
   await expect(page.locator('.detail-meta')).toContainText('実装承認待ち');

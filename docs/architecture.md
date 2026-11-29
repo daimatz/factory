@@ -29,13 +29,14 @@ sequenceDiagram
     GitHub-->>Factory: 調査・設計に必要な内容
     Factory->>AI: 要件を調査し、設計書を作る
     AI-->>Factory: 設計書
-    Factory->>GitHub: Issue #35;123 に関連付けた設計 PR を公開する
+    Factory->>GitHub: Issue #35;123 に関連付けた Draft PR を作る
     Factory->>AI: 設計 PR をレビューする
     AI-->>Factory: 評価・指摘・根拠
-    Factory->>GitHub: AI レビュー結果を共有する
-    Factory-->>Human: 設計 PR を確認し、承認してほしい
+    Factory->>GitHub: AI レビュー結果を共有し、通過版を人間のレビューに回す
+    Factory-->>Human: 設計 PR を確認してほしい
     Note over Human,Factory: 設計承認を待つ間、Factory は別の Issue の作業を進められる
-    Human->>Factory: この設計を承認する
+    Human->>GitHub: 設計 PR でコメントまたは承認する
+    GitHub-->>Factory: 人間のレビュー
     Factory->>Factory: 承認と設計を進める条件を確認する
     Factory->>GitHub: 設計 PR のマージを要求する
     GitHub-->>Factory: GitHub の条件を満たし、設計のマージが成立する
@@ -43,7 +44,7 @@ sequenceDiagram
 
     Factory->>AI: 承認済みの設計に基づいて実装する
     AI-->>Factory: コードとテストの変更
-    Factory->>GitHub: 同じ Issue #35;123 に関連付けた実装 PR を公開する
+    Factory->>GitHub: 同じ Issue #35;123 に関連付けた実装の Draft PR を作る
     par Factory での検証・レビュー
         Factory->>Factory: 定められたビルド・テストなどを行う
         Factory->>AI: 実装 PR を設計・検証結果と照らしてレビューする
@@ -239,22 +240,20 @@ sequenceDiagram
 ```mermaid
 sequenceDiagram
     actor Human as 人間
-    participant Intake as 操作受付
     participant Workflow as ワークフロー管理
     participant Integration as GitHub 連携
     participant GitHub as GitHub
     participant Policy as 承認・マージ判定
     participant Work as 開発作業・検証
 
-    alt Discord・Web UI から承認する
-        Human->>Intake: 提示された設計を承認する
-        Intake->>Workflow: 人間が承認した設計を伝える
-    else GitHub の設計 PR で承認する
-        Human->>GitHub: 設計 PR を承認する
-        Integration->>GitHub: 人間のレビューを確認する
-        GitHub-->>Integration: 人間が表明した承認
-        Integration->>Workflow: 人間が承認した設計を伝える
-    end
+    Workflow->>Work: Draft PR の設計をレビューする
+    Work-->>Workflow: AI レビュー結果
+    Workflow->>Integration: 通過版を人間のレビューに回す
+    Integration->>GitHub: 設計 PR をレビュー可能にする
+    Human->>GitHub: 設計 PR にコメント・修正要求・承認を記録する
+    Integration->>GitHub: 人間のレビューを確認する
+    GitHub-->>Integration: 対象版と人間の判断
+    Integration->>Workflow: コメントまたは承認を伝える
     Workflow->>Integration: Issue・設計 PR・レビュー・外部条件を確認する
     Integration-->>Workflow: 現在の内容と条件
     Workflow->>Policy: 人間の承認が現在の設計に有効か、マージできるか判断する
@@ -287,11 +286,11 @@ sequenceDiagram
 | 必要な依存性を特定し、開発環境を整える | プロジェクト・環境管理 | AI がプロジェクトの手順と VM の条件から必要な依存性・導入方法を提案する。人間が環境変更を承認し、プロジェクト・環境管理が導入と利用可能性の確認を担う。ワークフロー管理が開発作業との同時実行を調整し、記録・復旧が承認済みの構築手順と結果を保全する。 |
 | 運用中に利用する AI モデルを変更する | プロジェクト・環境管理 | 操作受付が人間の変更指示を受け付け、プロジェクト・環境管理が対象と変更後の運用条件を管理する。ワークフロー管理が既存作業を停止し、再開時に新しい条件で評価する。記録・復旧が変更者と前後の設定、各作業で利用したモデルを保全する。 |
 | 新規依頼を登録し、既存 Issue からも開始する | 依頼管理 | 操作受付が依頼を受け付ける。GitHub 連携が Issue の登録・確認を担う。ワークフロー管理がその依頼の開発を開始する。 |
-| 不明点を質問し、回答や補足を反映する | 依頼管理 | AI が不明点を提示する。進捗提供・通知が回答を求め、人間が回答する。GitHub 連携が議論を Issue に残し、ワークフロー管理が回答待ちと作業再開を管理する。 |
+| 不明点を質問し、回答や補足を反映する | 依頼管理 | AI が不明点を提示する。進捗提供・通知が回答を求め、人間が回答する。GitHub 連携が設計の議論を設計 PR に保存する。PR ができる前の依頼への質問は Issue に残す。ワークフロー管理が回答待ちと作業再開を管理する。 |
 | 関連リポジトリを調査し、設計書を作る | 開発作業・検証 | 依頼管理が要件を提供する。AI が既存の構成と制約を調査し、変更方針と受け入れ条件を設計にまとめる。 |
 | 設計書・実装を PR として公開する | GitHub 連携 | 開発作業・検証が成果物を提供する。ワークフロー管理が工程に応じた公開を指示する。GitHub が Issue と結び付いた成果物・レビューの場を提供する。 |
 | 設計・実装を AI にレビューさせる | 開発作業・検証 | レビュー担当の AI が要件・設計・成果物・検証結果を評価し、指摘と根拠を返す。承認・マージ判定がその評価を工程の通過条件として扱う。 |
-| 人間に設計承認を求め、承認済み設計を確定する | 承認・マージ判定 | 人間が設計を承認する。操作受付または GitHub 連携がその意思を受け取り、ワークフロー管理が設計のマージと実装への移行を管理する。 |
+| 人間に設計承認を求め、承認済み設計を確定する | 承認・マージ判定 | 人間が設計を承認する。GitHub 連携が設計 PR で人間が示した承認を受け取り、ワークフロー管理が設計のマージと実装への移行を管理する。 |
 | 承認された設計に基づき実装する | 開発作業・検証 | ワークフロー管理が実装を割り当てる。AI がコードと必要なテストを作る。設計の見直しが必要になった場合は、その理由をワークフロー管理へ返す。 |
 | ビルド・テストなどの結果をそろえる | 開発作業・検証 | プロジェクト・環境管理が人間の定めた検証条件を提供する。開発作業・検証が VM 上の検証結果を返す。外部 CI は自身の検証を実施し、GitHub 連携がその結果を取り込む。 |
 | 指摘・検証失敗を修正し、再評価する | ワークフロー管理 | AI が割り当てられた指摘を修正する。開発作業・検証が再検証・再レビューを行う。承認・マージ判定が未解決事項を判断し、ワークフロー管理が継続または停止を決める。 |

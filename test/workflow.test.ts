@@ -11,7 +11,15 @@ test('Issue → 設計 PR → 人間承認 → 実装 PR → 検証・レビュ�
   t.after(() => f.close());
   const task = await f.service.start('web#1');
   assert.equal((await f.service.start(task.issue.html_url)).id, task.id);
+  const draft = await advance(f, task.id, 'design_reviewing');
+  assert.equal(f.github.pullValues[0]!.draft, true);
+  f.github.approvals.set(draft.design.pr!, {
+    actor: 'early',
+    sha: draft.design.sha!,
+    at: '2000-01-01T00:00:00.000Z',
+  });
   let current = await advance(f, task.id, 'awaiting_design_approval');
+  assert.equal(f.github.pullValues[0]!.draft, false);
   assert.equal(f.agent.calls.length, 2);
   assert.ok(!f.github.createdBodies[0]!.includes('Closes'));
   assert.equal(f.github.issueValue.state, 'open');
@@ -19,7 +27,10 @@ test('Issue → 設計 PR → 人間承認 → 実装 PR → 検証・レビュ�
   assert.equal(f.store.task(task.id).state, 'awaiting_design_approval');
   assert.ok(!f.agent.calls.some((c) => c.phase === 'implementation'));
   await approve(f, current);
+  await advance(f, task.id, 'implementation_reviewing');
+  assert.equal(f.github.pullValues[1]!.draft, true);
   current = await advance(f, task.id, 'awaiting_implementation_approval');
+  assert.equal(f.github.pullValues[1]!.draft, false);
   assert.ok(current.design.mergedSha);
   assert.ok(current.verification?.passed);
   assert.equal(f.github.issueValue.state, 'open');
@@ -71,10 +82,10 @@ test('古い承認・PR 更新・Issue 変更は進行を止めて設計を再�
       sha: 'old',
       inputHash: current.inputHash,
     }),
-    /更新/,
+    /GitHub の設計 PR/,
   );
   f.github.issueValue.body = '新しい仕様です';
-  await assert.rejects(approve(f, current), /Issue が変更/);
+  await assert.rejects(approve(f, current));
   assert.equal(f.store.task(task.id).state, 'designing');
   assert.equal(f.github.mergeCalls.length, 0);
   const revised = await advance(f, task.id, 'awaiting_design_approval');

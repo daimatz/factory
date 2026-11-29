@@ -38,6 +38,14 @@ export interface Comment {
   updated_at: string;
   user: { login: string; type?: string };
 }
+export interface DesignFeedback {
+  id: string;
+  author: string;
+  body: string;
+  path?: string;
+  line?: number;
+  changeRequest?: string;
+}
 export interface Pull {
   number: number;
   node_id?: string;
@@ -102,6 +110,7 @@ export interface Task {
   issueNumber: number;
   issue: Issue;
   comments: Comment[];
+  designFeedback?: { pr: number; comments: DesignFeedback[] }[];
   inputHash: string;
   state: State;
   previousState?: State;

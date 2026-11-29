@@ -12,6 +12,7 @@ export function issueInputHash(
   issue: Issue,
   comments: Comment[],
   internalIds: number[] = [],
+  designFeedback: NonNullable<Task['designFeedback']> = [],
 ): string {
   return hash({
     title: issue.title,
@@ -19,6 +20,7 @@ export function issueInputHash(
     comments: comments
       .filter((c) => !internalIds.includes(c.id))
       .map((c) => ({ id: c.id, body: c.body })),
+    ...(designFeedback.length ? { designFeedback } : {}),
   });
 }
 export function newRevision(id: string, phase: Phase, number = 1): Revision {
@@ -278,7 +280,15 @@ export class Service {
         throw new UserError('送信 ID が別の補足に使われています', 409);
       if (old.status === 'done') return;
     }
-    this.store.putOperation('reply:' + key, 'reply', 'pending', { taskId: id, message, actor });
+    if (!old) {
+      const designPr = !task.design.mergedSha ? task.design.pr : undefined;
+      this.store.putOperation('reply:' + key, 'reply', 'pending', {
+        taskId: id,
+        message,
+        actor,
+        designPr,
+      });
+    }
     await this.flushReplies();
     await this.refresh(task.id);
     this.onChange();
@@ -296,14 +306,17 @@ export class Service {
     for (const op of this.store.operations('reply', 'pending')) {
       const task = this.store.task(op.body.taskId);
       try {
-        // This is a user's requirement delivered by the bot. Do not mark it internal:
-        // it must change inputHash and invalidate earlier approvals.
-        await this.github.commentOnce(
+        const designPr = op.body.designPr;
+        const comment = await this.github.commentOnce(
           task.repo,
-          task.issueNumber,
+          designPr ?? task.issueNumber,
           `${op.body.message}\n\n入力元: ${op.body.actor}`,
           op.key,
         );
+        if (designPr) {
+          const key = 'designreplies:' + task.id;
+          this.store.set(key, [...new Set([...this.store.get<number[]>(key, []), comment.id])]);
+        }
         this.store.putOperation(op.key, 'reply', 'done', op.body);
       } catch (e) {
         this.store.event(task.id, 'sync_error', errorMessage(e));
@@ -314,14 +327,43 @@ export class Service {
     return this.store.operations('reply', 'pending').some((o) => o.body.taskId === id);
   }
   async refresh(id: string, snapshot?: Issue): Promise<Task> {
-    const task = this.store.task(id),
-      issue = snapshot ?? (await this.github.issue(task.repo, task.issueNumber)),
-      comments = await this.github.comments(task.repo, task.issueNumber),
-      inputHash = issueInputHash(
-        issue,
-        comments,
-        this.store.get<number[]>('internalcomments:' + issue.id, []),
-      );
+    const task = this.store.task(id);
+    const pr = !task.design.mergedSha && !terminal.has(task.state) ? task.design.pr : undefined;
+    const [issue, comments, feedback] = await Promise.all([
+      snapshot ?? this.github.issue(task.repo, task.issueNumber),
+      this.github.comments(task.repo, task.issueNumber),
+      pr
+        ? this.github.designFeedback(
+            task.repo,
+            pr,
+            this.store.get<number[]>('designreplies:' + id, []),
+          )
+        : undefined,
+    ]);
+    const previousFeedback = task.designFeedback ?? [];
+    const designFeedback =
+      pr && feedback
+        ? [
+            ...previousFeedback.filter((entry) => entry.pr !== pr),
+            ...(feedback.length
+              ? [
+                  {
+                    pr,
+                    comments: feedback.sort((a, b) =>
+                      a.id.localeCompare(b.id, 'en', { numeric: true }),
+                    ),
+                  },
+                ]
+              : []),
+          ]
+        : previousFeedback;
+    const designChanged = hash(designFeedback) !== hash(previousFeedback);
+    const inputHash = issueInputHash(
+      issue,
+      comments,
+      this.store.get<number[]>('internalcomments:' + issue.id, []),
+      designFeedback,
+    );
     const changed = inputHash !== task.inputHash;
     if (issue.state === 'open' && task.issue.state === 'closed' && terminal.has(task.state)) {
       return this.store.change(id, (current) => {
@@ -342,14 +384,27 @@ export class Service {
       });
     }
     if (changed && !terminal.has(task.state)) {
-      this.onCancel(id);
+      let applied = false;
       this.store.change(id, (current) => {
+        if (current.generation !== task.generation) return;
+        applied = true;
         current.issue = issue;
         current.comments = comments;
         current.inputHash = inputHash;
+        if (designFeedback.length || current.designFeedback)
+          current.designFeedback = designFeedback;
+        const requests = feedback?.flatMap((item) =>
+          item.changeRequest ? [item.changeRequest] : [],
+        );
+        if (requests?.length)
+          current.design.handledReviews = [
+            ...new Set([...(current.design.handledReviews ?? []), ...requests]),
+          ];
         current.generation++;
         if (current.state === 'clarifying' && !current.design.mergedSha) {
           current.designClarificationAsked = true;
+          delete current.design.review;
+          delete current.design.approval;
           current.state = 'designing';
           current.reason = '回答を受け付けました';
         } else if (!current.design.pr) {
@@ -371,8 +426,9 @@ export class Service {
           } else {
             delete current.design.review;
             delete current.design.approval;
-            current.design.feedback =
-              'Issue が更新されました。設計と受け入れ条件を再確認してください';
+            current.design.feedback = designChanged
+              ? '設計 PR のコメントを反映してください'
+              : 'Issue が更新されました。設計と受け入れ条件を再確認してください';
           }
           delete current.implementation.approval;
           delete current.implementation.review;
@@ -380,12 +436,22 @@ export class Service {
           const paused = current.state === 'paused';
           current.state = paused ? 'paused' : 'designing';
           if (paused) current.previousState = 'designing';
-          current.reason = 'Issue の更新により設計を再評価します';
+          current.reason = designChanged
+            ? '設計 PR のコメントを反映します'
+            : 'Issue の更新により設計を再評価します';
         }
       });
-      this.store.event(id, 'requirements_changed', 'Issue の要件が更新されました');
+      if (applied) {
+        this.onCancel(id);
+        this.store.event(
+          id,
+          'requirements_changed',
+          designChanged ? '設計 PR のコメントを取り込みました' : 'Issue の要件が更新されました',
+        );
+      }
     } else
       this.store.change(id, (current) => {
+        if (current.generation !== task.generation) return;
         current.issue = issue;
         current.comments = comments;
         current.inputHash = inputHash;
@@ -439,10 +505,13 @@ export class Service {
       };
       if (!reviewPassed(updated, phase))
         throw new UserError('受け入れ条件や未解決事項は例外扱いにできません');
+      const approvalAfter = now();
+      await this.github.ready(task.repo, pr);
       this.store.change(id, (t) => {
         if (t.generation !== task.generation) throw new UserError('状態が変わりました', 409);
         t.generation++;
         t[phase].exception = rev.exception;
+        t[phase].approvalAfter = approvalAfter;
         t.state =
           phase === 'design' ? 'awaiting_design_approval' : 'awaiting_implementation_approval';
         t.reason = '指摘の例外判断を記録しました。別途、人間の承認が必要です';
@@ -458,12 +527,15 @@ export class Service {
     } else if (action === 'approve') {
       if (!['awaiting_design_approval', 'awaiting_implementation_approval'].includes(task.state))
         throw new UserError('現在は承認待ちではありません', 409);
+      if (phase === 'design')
+        throw new UserError('設計の承認は GitHub の設計 PR で Approve を選んでください', 409);
       const updated = await this.refresh(id);
       if (updated.generation !== task.generation || updated.inputHash !== task.inputHash)
         throw new UserError('Issue が変更されました。最新の内容を確認してください', 409);
       const rev = updated[phase],
         pr = await this.github.pull(updated.repo, rev.pr!);
       if (
+        pr.draft ||
         !input.sha ||
         input.sha !== pr.head.sha ||
         input.sha !== rev.sha ||
@@ -483,7 +555,7 @@ export class Service {
           source: input.source ?? 'web',
           at: now(),
         };
-        t.state = phase === 'design' ? 'design_merging' : 'ready_to_merge';
+        t.state = 'ready_to_merge';
         t.reason = '承認を受け付けました';
       });
       this.store.event(
@@ -574,6 +646,8 @@ export class Service {
       if (!input.message?.trim()) throw new UserError('修正内容を入力してください');
       if (terminal.has(task.state))
         throw new UserError('完了・取消済みの Task は修正できません', 409);
+      if (phase === 'design' && task.design.pr)
+        throw new UserError('設計への修正依頼は GitHub の設計 PR にコメントしてください', 409);
       this.onCancel(id);
       this.store.change(id, (t) => {
         t.generation++;

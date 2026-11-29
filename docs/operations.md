@@ -67,7 +67,7 @@ restore は検証結果と実装承認を削除し、Task を停止します。�
 
 | 状況 | 対処 |
 | --- | --- |
-| clarifying | Issue コメント、Discord、Web UI で回答 |
+| clarifying | 設計 PR があれば PR にコメントし、作成前の質問は Issue で回答 |
 | blocked / paused | 理由・ログを確認し、原因を解消して再開 |
 | GitHub 接続失敗 | 認証・権限を修正。通信障害は最大 3 回再試行後に停止 |
 | Issue 登録待ち | 作成済み Issue の識別マーカーを照合。成否不明なら別 Issue を自動作成しない |

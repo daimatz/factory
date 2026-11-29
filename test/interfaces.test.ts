@@ -64,8 +64,9 @@ test('Web UI / API から Issue 作成・一覧・承認を操作でき、クロ
       inputHash: task.inputHash,
     },
   });
-  assert.equal(approval.statusCode, 200);
-  assert.equal(approval.json().task.state, 'design_merging');
+  assert.equal(approval.statusCode, 409);
+  assert.match(approval.json().error, /GitHub の設計 PR/);
+  assert.equal((await approve(f, task)).state, 'design_merging');
   const old = await app.inject('/api/repositories/web/config');
   process.env.FACTORY_TEST_WRITE_TOKEN = 'test-write-token-'.repeat(3);
   f.config.value.server.config_write_token_env = 'FACTORY_TEST_WRITE_TOKEN';

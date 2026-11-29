@@ -67,8 +67,9 @@ test('Discord ボタンは先に defer し、対象版・状態を確認して�
   t.after(() => f.close());
   f.config.value.discord.guild_id = 'guild';
   f.config.value.discord.channel_id = 'channel';
-  const task = await f.service.start('web#1'),
-    current = await advance(f, task.id, 'awaiting_design_approval'),
+  const task = await f.service.start('web#1');
+  await approve(f, await advance(f, task.id, 'awaiting_design_approval'));
+  const current = await advance(f, task.id, 'awaiting_implementation_approval'),
     bot = new DiscordBot(f.service);
   t.after(() => bot.stop());
   const rows = (bot as any).buttons(current),
@@ -95,8 +96,8 @@ test('Discord ボタンは先に defer し、対象版・状態を確認して�
   };
   await (bot as any).interact(interaction);
   assert.deepEqual(calls, ['defer', 'reply']);
-  assert.equal(f.store.task(task.id).state, 'design_merging');
-  assert.equal(f.store.task(task.id).design.approval?.actor, 'discord:human');
+  assert.equal(f.store.task(task.id).state, 'ready_to_merge');
+  assert.equal(f.store.task(task.id).implementation.approval?.actor, 'discord:human');
   await (bot as any).interact(interaction);
   assert.match(message, /状態が変わりました/);
 });
