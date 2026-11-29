@@ -253,6 +253,7 @@ test('Discord コマンド定義に受付・補足・停止・再開を含める
     'resume',
     'cancel',
     'list',
+    'model',
   ])
     assert.ok(options.includes(name));
 });

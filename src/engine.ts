@@ -277,6 +277,7 @@ export class Engine {
         : task.config.agents.implementer;
     const profile = this.config.value.ai.profiles[profileName];
     if (!profile) throw new UserError('AI プロファイルがありません');
+    const model = { profile: profileName, adapter: profile.adapter, model: profile.model ?? null };
     if (task.activeMilliseconds >= task.config.limits.max_active_minutes_per_task * 60000)
       throw new UserError('Task の実行時間上限に達しました');
     // CLI adapters do not have reliable billing telemetry. Reserve a configured estimate before each call.
@@ -292,6 +293,7 @@ export class Engine {
       : undefined;
     const runId = this.store.run(task.id, review ? 'review' : phase, {
       phase,
+      ...model,
       sha: task[phase].sha,
       environment: await this.config.environmentHash(),
       references,
@@ -341,12 +343,14 @@ export class Engine {
       this.store.finishRun(runId, 'completed', {
         ...output,
         phase,
+        ...model,
         estimated_cost_usd: profile.max_cost_usd,
       });
       return output.result;
     } catch (e) {
       this.store.finishRun(runId, 'failed', {
         phase,
+        ...model,
         error: errorMessage(e),
         estimated_cost_usd: profile.max_cost_usd,
       });

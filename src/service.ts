@@ -1,4 +1,7 @@
-import { Config, RepoConfig, Repository } from './config.js';
+import path from 'node:path';
+import { Config, RepoConfig, Repository, AIProfile } from './config.js';
+import { checkAI } from './ai-cli.js';
+import { lock } from './process.js';
 import { Store } from './store.js';
 import { GitHub } from './github.js';
 import { Comment, Issue, Phase, Revision, Task, terminal } from './types.js';
@@ -28,6 +31,18 @@ export function newRevision(id: string, phase: Phase, number = 1): Revision {
   };
 }
 
+interface ModelSetting {
+  name: string;
+  adapter: AIProfile['adapter'];
+  model: string | null;
+}
+interface ModelChange {
+  changed: boolean;
+  profiles: ModelSetting[];
+  paused: string[];
+  duplicate?: boolean;
+}
+
 export class Service {
   registerInternalComment(task: Task, id: number) {
     const key = 'internalcomments:' + task.issueId;
@@ -42,6 +57,103 @@ export class Service {
     public store: Store,
     public github: GitHub,
   ) {}
+  models(profile?: string): ModelSetting[] {
+    const profiles = this.config.value.ai.profiles;
+    if (profile && !Object.hasOwn(profiles, profile))
+      throw new UserError(`AI プロファイル ${profile} が未定義です`);
+    return Object.entries(profiles)
+      .filter(([name]) => !profile || name === profile)
+      .map(([name, value]) => ({ name, adapter: value.adapter, model: value.model ?? null }));
+  }
+  async changeModel(
+    model: string,
+    input: { profile?: string; actor: string; requestId: string },
+  ): Promise<ModelChange> {
+    model = model.trim();
+    if (!model || model.length > 200 || /^-|[\s\x00-\x1f\x7f]/.test(model))
+      throw new UserError('モデル ID は空白を含まない 1〜200 文字で指定してください');
+    if (!input.actor.trim() || !input.requestId || input.requestId.length > 200)
+      throw new UserError('操作者と送信 ID が必要です');
+    const key = 'ai-model:' + input.requestId;
+    const fingerprint = hash({ model, profile: input.profile ?? null, actor: input.actor });
+    const previous = this.store.operation<{ fingerprint: string; result: ModelChange }>(key);
+    if (previous) {
+      if (previous.body.fingerprint !== fingerprint)
+        throw new UserError('送信 ID が別のモデル変更に使われています', 409);
+      return { ...previous.body.result, duplicate: true };
+    }
+    // Use the same lock as configure --apply so two managed writers cannot overwrite each other.
+    const unlock = await lock(path.join(this.config.dataDir, 'configure.lock'));
+    try {
+      const latest = await Config.load(this.config.root, false);
+      if (latest.aiHash() !== this.config.aiHash())
+        throw new UserError(
+          'AI 設定が外部で変更されています。サーバーを再起動して再実行してください',
+          409,
+        );
+      const names = input.profile ? [input.profile] : ['author', 'reviewer'];
+      const before = names.map((name) => {
+        if (!Object.hasOwn(latest.value.ai.profiles, name))
+          throw new UserError(`AI プロファイル ${name} が未定義です。profile を指定してください`);
+        const profile = latest.value.ai.profiles[name]!;
+        if (profile.adapter === 'command')
+          throw new UserError(
+            `${name}: command アダプターのモデルは外部コマンド側で設定してください`,
+          );
+        if (profile.adapter === 'opencode' && !/^[^/]+\/[^#]+(?:#.+)?$/.test(model))
+          throw new UserError('OpenCode のモデルは provider/model で指定してください');
+        return { name, adapter: profile.adapter, model: profile.model ?? null };
+      });
+      if (!input.profile && new Set(before.map((p) => p.adapter)).size > 1)
+        throw new UserError(
+          '作成用とレビュー用の CLI が異なります。profile を指定して変更してください',
+        );
+      const result: ModelChange = {
+        changed: before.some((p) => p.model !== model),
+        profiles: before.map((p) => ({ ...p, model })),
+        paused: [],
+      };
+      if (!result.changed) {
+        this.store.putOperation(key, 'ai-model', 'done', { fingerprint, result });
+        return result;
+      }
+      for (const adapter of new Set(before.map((p) => p.adapter)))
+        await checkAI(latest.value.ai.profiles[before.find((p) => p.adapter === adapter)!.name]!);
+      if (hash((await Config.load(this.config.root, false)).value) !== hash(latest.value))
+        throw new UserError('操作中にプロジェクト設定が変更されました。再実行してください', 409);
+      for (const name of names) latest.value.ai.profiles[name]!.model = model;
+      // A failed write leaves the running configuration and Task states untouched.
+      await latest.save();
+      this.config.value.ai = latest.value.ai;
+      this.store.transaction(() => {
+        // runtimeHash includes all AI profiles. Every unfinished Task must re-evaluate it.
+        for (const task of this.store.tasks()) {
+          if (terminal.has(task.state)) continue;
+          const generation = task.generation;
+          if (!['paused', 'blocked', 'clarifying'].includes(task.state))
+            task.previousState = task.state;
+          task.generation++;
+          task.state = 'paused';
+          task.reason = `${input.actor} が AI モデルを変更しました。再開すると新しい設定で設計から再評価します`;
+          delete task.retry;
+          this.store.save(task, generation);
+          this.store.event(task.id, 'model_changed', task.reason);
+          result.paused.push(task.id);
+        }
+        this.store.event(
+          null,
+          'model_changed',
+          JSON.stringify({ actor: input.actor, before, after: result.profiles }),
+        );
+        this.store.putOperation(key, 'ai-model', 'done', { fingerprint, result });
+      });
+      for (const id of result.paused) this.onCancel(id);
+      this.onChange();
+      return result;
+    } finally {
+      await unlock();
+    }
+  }
   parseIssue(ref: string): { repo: Repository; number: number } {
     let value = ref.trim();
     const url = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/issues\/(\d+)(?:[?#].*)?$/.exec(value);
@@ -417,6 +529,8 @@ export class Service {
         );
       const config = await this.config.repoConfig(this.config.repository(task.repo));
       this.store.change(id, (t) => {
+        if (t.generation !== task.generation || t.state !== task.state)
+          throw new UserError('操作中に状態が変わりました。最新の状態で再開してください', 409);
         const policy = (value: RepoConfig) => ({
           ...value,
           limits: undefined,

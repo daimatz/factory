@@ -17,7 +17,7 @@ import {
 import { Config } from './config.js';
 import { Service } from './service.js';
 import { Task } from './types.js';
-import { errorMessage, hash, UserError } from './util.js';
+import { errorMessage, hash, redact, UserError } from './util.js';
 
 export function commands() {
   const command = new SlashCommandBuilder()
@@ -75,6 +75,25 @@ export function commands() {
       .addStringOption((o) => o.setName('task').setDescription('Task ID')),
   );
   command.addSubcommand((s) => s.setName('list').setDescription('Task の一覧を表示'));
+  command.addSubcommand((s) =>
+    s
+      .setName('model')
+      .setDescription('プロジェクト全体の AI モデルを確認・変更（既存 Task は停止）')
+      .addStringOption((o) =>
+        o
+          .setName('model')
+          .setDescription('変更するモデル ID（OpenCode は provider/model）')
+          .setMinLength(1)
+          .setMaxLength(200),
+      )
+      .addStringOption((o) =>
+        o
+          .setName('profile')
+          .setDescription('author / reviewer など。変更時の省略は標準の両方')
+          .setMinLength(1)
+          .setMaxLength(100),
+      ),
+  );
   return [command.toJSON()];
 }
 export async function registerCommands(config: Config) {
@@ -249,7 +268,34 @@ export class DiscordBot {
               .slice(0, 15)
               .map((t) => `${t.id} · ${t.state} · ${t.issue.html_url}`)
               .join('\n') || 'Task はまだありません';
-        else {
+        else if (sub === 'model') {
+          const model = i.options.getString('model');
+          const profile = i.options.getString('profile') ?? undefined;
+          const result = model
+            ? await this.service.changeModel(model, { profile, actor, requestId: i.id })
+            : undefined;
+          message = [
+            result?.duplicate
+              ? 'この操作は処理済みです。現在の設定を表示します。'
+              : result?.changed
+                ? 'AI モデルを保存し、再起動なしで反映しました。'
+                : result
+                  ? '指定したモデルは設定済みです。'
+                  : '現在の AI モデル',
+            '対象: プロジェクト全体（Task スレッドから操作しても同じです）',
+            ...this.service
+              .models(profile)
+              .map((p) => `${p.name} · ${p.adapter} · ${p.model ?? '未指定（CLI の既定）'}`),
+            result?.changed && !result.duplicate && result.paused.length
+              ? `既存 Task ${result.paused.length} 件を停止しました。/factory resume task:Task ID で設計から再評価します。`
+              : '',
+            model
+              ? 'モデルの利用可否は次の AI 実行で確認します。'
+              : '変更: /factory model model:モデルID [profile:reviewer]',
+          ]
+            .filter(Boolean)
+            .join('\n');
+        } else {
           const task = this.task(i.options.getString('task'), i.channelId);
           if (sub === 'status') message = this.text(task);
           else if (sub === 'reply')
@@ -262,10 +308,13 @@ export class DiscordBot {
             });
         }
       }
-      await i.editReply({ content: message.slice(0, 1950), allowedMentions: { parse: [] } });
+      await i.editReply({
+        content: redact(message).slice(0, 1950),
+        allowedMentions: { parse: [] },
+      });
     } catch (e) {
       const body = {
-        content: errorMessage(e).slice(0, 1900),
+        content: redact(errorMessage(e)).slice(0, 1900),
         allowedMentions: { parse: [] as never[] },
       };
       try {
