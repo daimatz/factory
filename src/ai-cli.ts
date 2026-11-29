@@ -1,10 +1,11 @@
 import { mkdir, readFile, rm, lstat, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { createInterface } from 'node:readline/promises';
+import { stripVTControlCharacters } from 'node:util';
 import { stringify } from 'yaml';
 import type { AIProfile, Config } from './config.js';
 import { checked, run } from './process.js';
-import { atomicWrite, inside, processEnv, uid, UserError } from './util.js';
+import { atomicWrite, inside, processEnv, redact, uid, UserError } from './util.js';
 
 export const aiProviders = ['codex', 'claude', 'opencode'] as const;
 export type AIProvider = (typeof aiProviders)[number];
@@ -86,6 +87,12 @@ export async function selectAI(
   const profile = config.value.ai.profiles.author;
   if (!profile) throw new UserError('検出に使う ai.profiles.author が未設定です');
   await checkAI(profile);
+  if (profile.adapter === 'opencode')
+    process.stdout.write(
+      profile.model
+        ? `OpenCode の指定モデル: ${redact(profile.model)}\n`
+        : 'OpenCode のモデルは未指定です。CLI の既定を使います。対話画面の選択は引き継がれないため、固定する場合は --ai-model provider/model を指定してください。\n',
+    );
   return profile;
 }
 
@@ -100,11 +107,42 @@ export interface JSONRun {
   readDirectories?: string[];
 }
 
+function openCodeFailure(stdout: string): UserError | undefined {
+  for (const line of stdout.split('\n')) {
+    let event;
+    try {
+      event = JSON.parse(line);
+    } catch {
+      continue; // Preserve a structured provider failure even if other output is malformed.
+    }
+    if (!event || (event.type !== 'error' && !event.error)) continue;
+    const error = event.error;
+    const safe = (value: unknown) =>
+      typeof value === 'string'
+        ? stripVTControlCharacters(redact(value))
+            .replace(/[\x00-\x1f\x7f]/g, ' ')
+            .slice(0, 1000)
+        : '';
+    const details = [safe(error?.type)];
+    if (Number.isInteger(error?.status) && error.status >= 100 && error.status <= 599)
+      details.push(`HTTP ${error.status}`);
+    const label = details.filter(Boolean).join(', ');
+    const message = safe(error?.message) || '詳細は実行ログを確認してください';
+    const retry =
+      Number.isFinite(error?.retryAfterMs) && error.retryAfterMs > 0
+        ? ` 再試行の目安: ${Math.ceil(error.retryAfterMs / 1000)} 秒後（プロバイダーの案内）。`
+        : '';
+    // Do not include response bodies, headers, or other arbitrary provider payloads.
+    return new UserError(`OpenCode エラー${label ? ` (${label})` : ''}: ${message}${retry}`);
+  }
+}
+
 export function parseOpenCodeOutput(stdout: string): unknown {
+  const failure = openCodeFailure(stdout);
+  if (failure) throw failure;
   const texts = new Map<string, string>();
   for (const line of stdout.split('\n').filter((line) => line.trim())) {
     const event = JSON.parse(line);
-    if (event.type === 'error' || event.error) throw new UserError('OpenCode がエラーを返しました');
     if (event.type === 'text' && typeof event.part?.text === 'string') {
       const key = event.part.messageID ?? event.part.id ?? 'final';
       texts.set(key, (texts.get(key) ?? '') + event.part.text);
@@ -266,6 +304,17 @@ export async function runAIJSON(profile: AIProfile, input: JSONRun) {
           `${argv[0]} が見つかりません。Factory 実行ユーザーの PATH を確認してください`,
         );
       throw error;
+    }
+    if (profile.adapter === 'opencode') {
+      const failure = openCodeFailure(result.stdout);
+      if (failure)
+        throw new UserError(
+          `${failure.message}\n指定モデル: ${redact(profile.model ?? '未指定（OpenCode の既定）')}。` +
+            (!profile.model
+              ? '対話画面のモデル選択は引き継がれません。--ai-model provider/model で明示してください。'
+              : '') +
+            `\nログ: ${log}`,
+        );
     }
     if (result.code !== 0)
       throw new UserError(

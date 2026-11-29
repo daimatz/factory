@@ -33,6 +33,11 @@ if(behavior==='fail'){console.error('Auth failed '+process.env.TEST_AI_API_KEY);
 if(behavior==='empty')process.exit(0);
 if(behavior==='hang'){setInterval(()=>{},1000);await new Promise(()=>{});}
 const value=JSON.parse(fs.readFileSync(path.join(root,'response.json'),'utf8'));
+if(behavior==='provider-error' || behavior==='provider-error-zero') {
+ console.log(JSON.stringify({type:'step_start',part:{type:'step-start'}}));
+ console.log(JSON.stringify({type:'error',error:value}));
+ process.exit(behavior==='provider-error'?1:0);
+}
 if(name==='codex')fs.writeFileSync(process.env.FACTORY_RESULT_FILE,JSON.stringify(value));
 else if(name==='claude')console.log(JSON.stringify({type:'result',is_error:false,structured_output:value}));
 else {

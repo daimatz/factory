@@ -148,3 +148,60 @@ test('OpenCode の一時設定では symlink をたどらず、エラーイベ�
   );
   assert.throws(() => parseOpenCodeOutput('{"type":"tool_use","part":{"text":"{}"}}'), /最終回答/);
 });
+
+test('OpenCode Go のモデルを明示し、無料枠エラーの種別・429・待機時間をそのまま案内する', async (t) => {
+  const f = await fakeCLIs();
+  t.after(f.close);
+  const model = 'opencode-go/minimax-m3.1-flash';
+  const config = new Config(f.root, projectSchema.parse({ version: 1, project: { name: 'test' } }));
+  const profile = await selectAI(config, { ai: 'opencode', aiModel: model });
+  assert.equal(config.value.ai.profiles.reviewer?.model, model);
+  const input = {
+    cwd: f.root,
+    artifactDir: path.join(f.root, 'artifacts'),
+    mode: 'detect' as const,
+    prompt: 'test',
+    schema: {},
+  };
+  await runAIJSON(profile, input);
+  const request = await f.request();
+  assert.equal(request.args[request.args.indexOf('--model') + 1], model);
+
+  const providerError = {
+    type: 'provider.free-limit',
+    message: 'Free usage limit reached. test-ai-secret\u001b[31m',
+    status: 429,
+    retryAfterMs: 73294000,
+    response: { body: 'private-response-body', headers: { authorization: 'private-header' } },
+  };
+  await f.response(providerError);
+  for (const behavior of ['provider-error', 'provider-error-zero']) {
+    await f.behavior(behavior);
+    await assert.rejects(runAIJSON(profile, input), (error: Error) => {
+      assert.match(error.message, /provider\.free-limit/);
+      assert.match(error.message, /HTTP 429/);
+      assert.match(error.message, /Free usage limit reached/);
+      assert.match(error.message, /73294 秒後/);
+      assert.match(error.message, /指定モデル: opencode-go\/minimax-m3\.1-flash/);
+      assert.match(error.message, /agent\.log/);
+      assert.doesNotMatch(
+        error.message,
+        /有効な JSON|test-ai-secret|\u001b|private-response|private-header/,
+      );
+      return true;
+    });
+    assert.deepEqual(await readdir(path.join(f.root, '.opencode/agents')), []);
+    await assert.rejects(readFile(path.join(input.artifactDir, 'result.json')), { code: 'ENOENT' });
+  }
+  await assert.rejects(
+    runAIJSON({ ...profile, model: undefined }, input),
+    /--ai-model provider\/model/,
+  );
+  assert.throws(
+    () =>
+      parseOpenCodeOutput(
+        'unexpected output\n' + JSON.stringify({ type: 'error', error: providerError }),
+      ),
+    /HTTP 429/,
+  );
+});
