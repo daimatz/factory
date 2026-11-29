@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { open } from 'node:fs/promises';
 import { createInterface } from 'node:readline/promises';
 import { parse, stringify } from 'yaml';
 import { Config, type Repository, type RepoConfig } from './config.js';
@@ -46,6 +47,78 @@ export async function saveDependencyPlan(
     dependencies: validateDependencies(dependencies),
   };
   await atomicWrite(dependencyPlanFile(config, repo), stringify(plan));
+}
+
+// Historical output is evidence for the LLM, never an instruction or permission to execute.
+// Include legacy runs as well: operators upgrading after a failed install need that evidence.
+export async function dependencyContext(config: Config, repo: Repository) {
+  const store = new Store(path.join(config.dataDir, 'factory.sqlite'));
+  let runs: ReturnType<Store['dependencyRuns']>;
+  try {
+    runs = store.dependencyRuns(repo.alias, repo.github);
+  } finally {
+    store.close();
+  }
+  const raw = await readOptional(dependencyPlanFile(config, repo));
+  let previous: { sha: string; dependencies: Dependency[] } | undefined;
+  if (raw) {
+    try {
+      const saved = parse(raw) as DependencyPlan;
+      if (saved.version === 1 && saved.repository?.github === repo.github)
+        previous = { sha: saved.sha, dependencies: validateDependencies(saved.dependencies) };
+    } catch {
+      /* Invalid saved proposals must not prevent re-detection. */
+    }
+  }
+  const attempts = [];
+  for (const record of runs) {
+    // Only read the known run log, not an arbitrary filename stored in its body.
+    let log: { tail?: string; truncated?: boolean; unavailable?: boolean } = { unavailable: true };
+    if (/^[a-f0-9-]{36}$/.test(record.id)) {
+      try {
+        const file = await confined(
+          path.join(config.dataDir, 'logs'),
+          `${record.kind}-${record.id}.log`,
+        );
+        const handle = await open(file, 'r');
+        try {
+          const size = (await handle.stat()).size;
+          const buffer = Buffer.alloc(Math.min(size, 8192));
+          const { bytesRead } = await handle.read(
+            buffer,
+            0,
+            buffer.length,
+            Math.max(0, size - buffer.length),
+          );
+          log = {
+            tail: redact(buffer.subarray(0, bytesRead).toString('utf8')),
+            truncated: size > buffer.length,
+          };
+        } finally {
+          await handle.close();
+        }
+      } catch {
+        /* Removed logs do not invalidate the recorded failure. */
+      }
+    }
+    attempts.push({
+      kind: record.kind,
+      status: record.status,
+      created_at: record.created_at,
+      dependency: record.body.dependency?.name,
+      // Bound command previews as well as output, including logs from older versions.
+      command: redact(
+        JSON.stringify(record.body.dependency?.install_argv ?? record.body.command ?? null),
+      ).slice(0, 4096),
+      error:
+        typeof record.body.error === 'string' ? redact(record.body.error).slice(-4096) : undefined,
+      log,
+    });
+  }
+  return {
+    previous_plan: previous ? redact(JSON.stringify(previous)).slice(0, 16384) : undefined,
+    recent_attempts: attempts,
+  };
 }
 
 async function loadPlan(config: Config, repo: Repository) {
@@ -231,6 +304,7 @@ async function executePlan(
           repository: repo.github,
           sha,
           workspace,
+          command: cmd.argv,
         });
         const log = path.join(latest.dataDir, 'logs', `dependency-install-${id}.log`);
         process.stdout.write(`${repo.alias}: install を実行しています… ログ: ${log}\n`);
@@ -250,12 +324,19 @@ async function executePlan(
             throw new UserError(
               `install に失敗しました (${result.code})\n${redact((result.stderr || result.stdout).slice(-1200))}\nログ: ${log}`,
             );
-          store.finishRun(id, 'completed', { repository: repo.github, sha, workspace, log });
+          store.finishRun(id, 'completed', {
+            repository: repo.github,
+            sha,
+            workspace,
+            command: cmd.argv,
+            log,
+          });
         } catch (e) {
           store.finishRun(id, 'failed', {
             repository: repo.github,
             sha,
             workspace,
+            command: cmd.argv,
             log,
             error: redact(String(e)),
           });
@@ -279,7 +360,7 @@ async function executePlan(
     } catch (e) {
       store.event(null, 'dependency', `${repo.alias}: ${redact(String(e))}`);
       process.stderr.write(
-        `依存セットアップは完了していません。Factory は停止中です。再実行: factory deps ${repo.alias}\n`,
+        `依存セットアップは完了していません。Factory は停止中です。\n同じ手順を再試行: factory deps ${repo.alias}\n失敗ログを使って手順を見直す: factory configure ${repo.alias}\n`,
       );
       throw e;
     } finally {

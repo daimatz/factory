@@ -200,7 +200,7 @@ export async function setup(
         }
         store.save(task, task.generation - 1);
       }
-    } else await applyEnvironment(config, store);
+    }
   } finally {
     store.close();
   }
@@ -218,13 +218,27 @@ export async function setup(
     throw new UserError(
       '未反映の設定案があります。表示された factory configure <repo> --apply で反映してください',
     );
+  let dependenciesReady = true;
   if (options.connect !== false && !options.restore)
     for (const repo of config.value.repositories)
-      await reviewDependencies(config, repo, {
-        yes: options.installDeps,
-        git,
-        skipCompleted: true,
-      });
+      if (
+        !(await reviewDependencies(config, repo, {
+          yes: options.installDeps,
+          git,
+          skipCompleted: true,
+        }))
+      )
+        dependenciesReady = false;
+  // Re-detection must be able to replace a failed approved plan before it is replayed.
+  // If the replacement was declined, do not fall back to executing the old plan.
+  if (!options.restore && dependenciesReady) {
+    const environmentStore = new Store(path.join(config.dataDir, 'factory.sqlite'));
+    try {
+      await applyEnvironment(config, environmentStore);
+    } finally {
+      environmentStore.close();
+    }
+  }
   if (options.discordBot) await configureDiscord(config, options.discordPort);
   return config;
 }

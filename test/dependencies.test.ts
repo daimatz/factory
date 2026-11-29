@@ -1,15 +1,23 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { access, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { parse } from 'yaml';
-import { fixture } from './helpers.js';
+import { fixture, LocalGit, FakeGitHub } from './helpers.js';
 import { fakeCLIs } from './ai-cli-helper.js';
 import { proposeConfiguration, reviewConfiguration } from '../src/configure.js';
-import { dependencyPlanFile, reviewDependencies, saveDependencyPlan } from '../src/dependencies.js';
+import {
+  dependencyContext,
+  dependencyPlanFile,
+  reviewDependencies,
+  saveDependencyPlan,
+} from '../src/dependencies.js';
 import { applyEnvironment, environmentStatus } from '../src/environment.js';
 import { type Dependency } from '../src/provision.js';
 import { run } from '../src/process.js';
+import { setup } from '../src/setup.js';
+import { Git } from '../src/git.js';
+import { GitHub } from '../src/github.js';
 
 const node = (script: string) => [process.execPath, '-e', script];
 const write = (file: string, value = 'ok') =>
@@ -178,6 +186,131 @@ test('依存導入の途中失敗は後続を実行せず停止し、保存済�
   assert.equal(await readFile(count, 'utf8'), 'x');
   await access(path.join(f.root, 'second'));
   assert.equal(f.store.get('paused', false), true); // Explicit resume remains necessary after a failure.
+});
+
+test('失敗した apt 導入のログを再検出に渡し、修正案の再承認まで古い導入も新しい導入も実行しない', async (t) => {
+  const f = await fixture(),
+    cli = await fakeCLIs();
+  t.after(f.close);
+  t.after(cli.close);
+  const bad = dependency(f.root, 'Python 3.12');
+  const attempts = path.join(f.root, 'apt-attempts');
+  bad.install_argv = node(
+    `require('node:fs').appendFileSync(${JSON.stringify(attempts)}, 'x'); console.error('E: パッケージ python3.12 が見つかりません'); process.exit(100)`,
+  );
+  const repo = await plan(f, [bad], false);
+  await assert.rejects(
+    reviewDependencies(f.config, repo, { yes: true, git: f.git }),
+    /python3.12 が見つかりません/,
+  );
+
+  const originalClone = Git.prototype.clone;
+  t.mock.method(Git.prototype, 'clone', async function (this: Git, repository) {
+    return originalClone.call(
+      new LocalGit(this.config, new FakeGitHub(this.config, f.git.remote), f.git.remote),
+      repository,
+    );
+  });
+  t.mock.method(GitHub.prototype, 'repo', async () => ({
+    default_branch: 'main',
+    has_issues: true,
+  }));
+  t.mock.method(GitHub.prototype, 'ensureLabel', async () => {});
+  const fixed = dependency(f.root, 'managed-runtime');
+  await cli.response({
+    summary: 'apt で取得できなかったため別の導入方法へ修正',
+    languages: ['Example'],
+    dependencies: [fixed],
+    commands: [
+      {
+        name: 'test',
+        argv: node('process.exit(0)'),
+        cwd: '.',
+        timeout_seconds: 5,
+        evidence: [{ path: 'README.md', reason: 'テスト' }],
+      },
+    ],
+    required_commands: ['test'],
+    notes: [],
+    questions: [],
+  });
+  // Noninteractive --yes approves only config. Re-detection must not replay the failed env first.
+  await setup(f.root, { discord: false, redetect: true, yes: true });
+  const prompt = (await cli.request()).prompt;
+  assert.ok(prompt.includes('previous_setup'));
+  assert.ok(prompt.includes('E: パッケージ python3.12 が見つかりません'));
+  assert.ok(prompt.includes('100'));
+  assert.ok(prompt.includes('CI setup action is NOT evidence'));
+  assert.equal(await readFile(attempts, 'utf8'), 'x');
+  await assert.rejects(access(path.join(f.root, fixed.name)));
+  assert.deepEqual(
+    parse(await readFile(path.join(f.root, 'config/environment.yaml'), 'utf8')).dependency_setups
+      .web,
+    [bad],
+  );
+  await cli.behavior('fail'); // The already saved correction is now explicitly approved.
+  await setup(f.root, { discord: false, installDeps: true });
+  await access(path.join(f.root, fixed.name));
+  assert.equal(await readFile(attempts, 'utf8'), 'x');
+  assert.deepEqual(
+    parse(await readFile(path.join(f.root, 'config/environment.yaml'), 'utf8')).dependency_setups
+      .web,
+    [fixed],
+  );
+  assert.equal((await environmentStatus(f.config, f.store)).valid, true);
+  assert.equal(f.store.get('paused', false), true);
+});
+
+test('再検出の履歴は対象 repo だけに制限し、長いログ・消失ログ・秘密情報を扱う', async (t) => {
+  const f = await fixture();
+  t.after(f.close);
+  const repo = f.config.repository('web'),
+    dep = dependency(f.root);
+  const savedSecret = process.env.TEST_SETUP_SECRET;
+  process.env.TEST_SETUP_SECRET = 'private-value-from-test';
+  t.after(() => {
+    if (savedSecret === undefined) delete process.env.TEST_SETUP_SECRET;
+    else process.env.TEST_SETUP_SECRET = savedSecret;
+  });
+  const logs = path.join(f.config.dataDir, 'logs');
+  await mkdir(logs, { recursive: true });
+  const failure = f.store.run(null, 'dependency', { group: 'web', dependency: dep });
+  f.store.finishRun(failure, 'failed', {
+    group: 'web',
+    dependency: dep,
+    error: 'legacy install failed: private-value-from-test',
+    log: '/outside/ignored',
+  });
+  await writeFile(
+    path.join(logs, `dependency-${failure}.log`),
+    'omitted-prefix\n' + 'a'.repeat(20000) + '\npackage unavailable: private-value-from-test',
+  );
+  const success = f.store.run(null, 'dependency-install', { repository: repo.github });
+  f.store.finishRun(success, 'completed', { repository: repo.github });
+  const privateFile = path.join(f.root, 'private.txt');
+  await writeFile(privateFile, 'must-not-leak');
+  await symlink(privateFile, path.join(logs, `dependency-install-${success}.log`));
+  for (let n = 0; n < 8; n++) {
+    const id = f.store.run(null, 'dependency', { group: 'another-repo' });
+    f.store.finishRun(id, 'failed', { group: 'another-repo', error: 'unrelated-failure' });
+  }
+  const context = await dependencyContext(f.config, repo);
+  assert.equal(context.recent_attempts.length, 2);
+  assert.equal(context.recent_attempts[0]!.status, 'completed');
+  assert.equal(context.recent_attempts[0]!.log.unavailable, true);
+  assert.equal(context.recent_attempts[1]!.log.truncated, true);
+  const serialized = JSON.stringify(context);
+  assert.ok(serialized.includes('package unavailable: [REDACTED]'));
+  assert.ok(serialized.includes('legacy install failed: [REDACTED]'));
+  for (const hidden of [
+    'private-value-from-test',
+    'must-not-leak',
+    'unrelated-failure',
+    'omitted-prefix',
+  ])
+    assert.ok(!serialized.includes(hidden));
+  await rm(path.join(logs, `dependency-${failure}.log`));
+  assert.equal((await dependencyContext(f.config, repo)).recent_attempts[1]!.log.unavailable, true);
 });
 
 test('導入コマンドが成功しても事後チェックに失敗したら完了にしない', async (t) => {

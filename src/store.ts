@@ -180,6 +180,24 @@ export class Store {
       .prepare('UPDATE runs SET status=?,body=? WHERE id=?')
       .run(status, JSON.stringify(body), id);
   }
+  dependencyRuns(alias: string, repository: string) {
+    return this.db
+      .prepare(
+        `SELECT id,kind,status,body,created_at FROM runs
+        WHERE task_id IS NULL AND (
+          (kind='dependency' AND json_extract(body,'$.group')=?) OR
+          (kind='dependency-install' AND json_extract(body,'$.repository')=?)
+        ) ORDER BY rowid DESC LIMIT 6`,
+      )
+      .all(alias, repository)
+      .map((row) => ({
+        id: String(row.id),
+        kind: String(row.kind),
+        status: String(row.status),
+        created_at: String(row.created_at),
+        body: JSON.parse(String(row.body)),
+      }));
+  }
   runs(taskId: string) {
     return this.db
       .prepare('SELECT * FROM runs WHERE task_id=? ORDER BY created_at DESC LIMIT 100')
