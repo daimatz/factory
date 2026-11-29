@@ -6,7 +6,15 @@ import { hash, now, redact, uid, UserError } from './util.js';
 
 export class Store {
   db: DatabaseSync;
-  constructor(public filename: string) {
+  constructor(
+    public filename: string,
+    { readOnly = false }: { readOnly?: boolean } = {},
+  ) {
+    if (readOnly) {
+      this.db = new DatabaseSync(filename, { readOnly: true });
+      this.db.exec('PRAGMA busy_timeout=500;');
+      return;
+    }
     mkdirSync(path.dirname(filename), { recursive: true });
     this.db = new DatabaseSync(filename);
     this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;

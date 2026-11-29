@@ -17,6 +17,7 @@ import { serverOptions } from './server-options.js';
 import { configureDiscord } from './discord-setup.js';
 import { configureRepository } from './configure.js';
 import { recoverSetup } from './setup-recovery.js';
+import { factoryStatus } from './status.js';
 
 const program = new Command()
   .name('factory')
@@ -81,6 +82,10 @@ program
     const config = await Config.load(root());
     await recoverSetup(config, config.repository(ref), { required: true });
   });
+program
+  .command('status')
+  .description('稼働状態・開発キュー・セットアップの状況を表示')
+  .action(async () => print(await factoryStatus(await Config.load(root()))));
 program
   .command('doctor')
   .description('接続・実行環境を診断')
