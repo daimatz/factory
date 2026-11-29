@@ -158,7 +158,7 @@ export async function reviewDependencies(
     git?: Git;
     signal?: AbortSignal;
     // Allows a CLI or other local caller to supply its own confirmation UI.
-    confirm?: () => Promise<boolean>;
+    confirm?: (plan: DependencyPlan) => Promise<boolean>;
     skipCompleted?: boolean;
     required?: boolean;
   } = {},
@@ -207,7 +207,7 @@ export async function reviewDependencies(
           ),
       );
     let approved = options.yes ?? false;
-    if (!approved && options.confirm) approved = await options.confirm();
+    if (!approved && options.confirm) approved = await options.confirm(plan);
     else if (!approved && process.stdin.isTTY) {
       const prompt = createInterface({ input: process.stdin, output: process.stdout });
       try {

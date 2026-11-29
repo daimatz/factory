@@ -7,6 +7,7 @@ export type RecoveryState =
   | 'repairing'
   | 'awaiting_approval'
   | 'waiting_input'
+  | 'waiting_retry'
   | 'exhausted'
   | 'cancelled'
   | 'completed';

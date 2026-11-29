@@ -50,13 +50,15 @@ export type SetupRecoveryOptions = {
 type Observation = { argv: string[]; cwd: string; code: number; stdout: string; stderr: string };
 type Session = {
   state: RecoveryState;
-  mode: 'detect' | 'proposal' | 'install';
+  mode: 'detect' | 'proposal' | 'install' | 'retry';
   repairs: number;
   calls: number;
   error?: string;
   observations: Observation[];
   failedPlans: string[];
   pending?: string;
+  authorizedPlan?: string;
+  retry?: { due: number; plan: string; reason: string };
   selection?: { ai: Config['value']['ai']; aiHash: string; hint?: string };
 };
 const repairLimit = 3,
@@ -87,10 +89,12 @@ export async function recoverSetup(
       if (options.detect) {
         session.mode = 'detect';
         delete session.pending;
+        delete session.retry;
       }
       if (options.applied) {
         session.mode = 'install';
         delete session.pending;
+        delete session.retry;
       }
       if (!session.selection || options.detect || options.applied)
         session.selection = {
@@ -131,7 +135,7 @@ export async function recoverSetup(
         store.event(
           null,
           'recovery',
-          `${repo.alias}: ${state} (修復 ${session.repairs}/${repairLimit}, AI ${session.calls}/${callLimit})${session.error ? '\n' + session.error : ''}`,
+          `${repo.alias}: ${state} (復旧 ${session.repairs}/${repairLimit}, AI ${session.calls}/${callLimit})${session.error ? '\n' + session.error : ''}`,
         );
       };
       const git = options.git ?? new Git(config, new GitHub(config));
@@ -185,7 +189,8 @@ export async function recoverSetup(
                 recovery: {
                   error: session.error,
                   observations: session.observations,
-                  repairs_remaining: repairLimit - session.repairs,
+                  attempts_remaining: repairLimit - session.repairs,
+                  retry_allowed: session.failedPlans.length > 0,
                 },
               });
               session.mode = 'proposal';
@@ -203,6 +208,25 @@ export async function recoverSetup(
                   throw new UserError(
                     '保存した復旧案が変更されています。factory configure で再検出してください',
                   );
+                if (proposal.detection.retry) {
+                  if (!session.failedPlans.length)
+                    throw new RecoveryFailure(
+                      '再試行する導入失敗がありません。設定・調査・質問を提案してください',
+                      'repair',
+                    );
+                  await assertProposalFresh(config, repo, proposal, git, signal);
+                  const plan = await readDependencyPlan(config, repo);
+                  if (!plan) throw new UserError('再試行する依存セットアップ案がありません');
+                  session.retry = {
+                    due: Date.now() + proposal.detection.retry.after_seconds * 1000,
+                    plan: hash(plan),
+                    reason: proposal.detection.retry.reason,
+                  };
+                  session.mode = 'retry';
+                  delete session.pending;
+                  save('waiting_retry');
+                  continue;
+                }
                 if (proposal.detection.questions.length) {
                   session.error = proposal.detection.questions.join('\n');
                   save('waiting_input');
@@ -282,24 +306,56 @@ export async function recoverSetup(
                 save('running');
               }
             }
+            if (session.mode === 'retry') {
+              const retry = session.retry;
+              if (!retry) throw new UserError('再試行の記録がありません');
+              const plan = await readDependencyPlan(config, repo);
+              if (!plan || hash(plan) !== retry.plan)
+                throw new UserError(
+                  '待機中に依存セットアップ案が変わりました。factory configure で再検出してください',
+                );
+              save('waiting_retry');
+              while (retry.due > Date.now()) {
+                const remaining = Math.ceil((retry.due - Date.now()) / 1000);
+                process.stdout.write(
+                  `${repo.alias}: ${remaining}秒後に同じ手順を再試行します: ${redact(retry.reason)}\n`,
+                );
+                await delay(Math.min(10000, retry.due - Date.now()), undefined, { signal });
+              }
+              session.mode = 'install';
+              save('running');
+            }
             save('running');
             const ready = await reviewDependencies(config, repo, {
               git,
               signal,
               skipCompleted: options.skipCompleted && initial,
               required: options.required,
-              confirm: () =>
-                confirm(
+              confirm: async (plan) => {
+                if (session.retry && hash(plan) !== session.retry.plan)
+                  throw new UserError(
+                    '待機中に依存セットアップ案が変わりました。factory configure で再検出してください',
+                  );
+                if (session.retry?.plan === hash(plan) && session.authorizedPlan === hash(plan))
+                  return true;
+                const approved = await confirm(
                   'installation',
                   '依存性を確認し、不足分の導入と repo の install を実行しますか?',
                   initialInstallYes,
-                ),
+                );
+                if (approved) {
+                  session.authorizedPlan = hash(plan);
+                  save('running');
+                }
+                return approved;
+              },
             });
             if (!ready) {
               save('awaiting_approval');
               return pending();
             }
             delete session.error;
+            delete session.retry;
             save('completed');
             return true;
           } catch (error) {
@@ -345,9 +401,10 @@ export async function recoverSetup(
             }
             session.mode = 'detect';
             delete session.pending;
+            delete session.retry;
             save('repairing');
             process.stdout.write(
-              `失敗の証拠から調査・修正案を作成します (${session.repairs}/${repairLimit})。変更したコマンドは再承認後に実行します。\n`,
+              `失敗の証拠から、待機・再試行か手順の修正かを判断します (${session.repairs}/${repairLimit})。変更したコマンドは再承認後に実行します。\n`,
             );
           }
         }
