@@ -328,6 +328,9 @@ factory configure auto-tsume --ai opencode --ai-model opencode-go/minimax-m3.1-f
 # 保存済みの手順を表示して確認し、導入を実行・再試行する
 factory deps auto-tsume
 
+# 取得不能なパッケージなど、手順を修正する必要がある場合（失敗ログを自動で渡す）
+factory configure auto-tsume
+
 # 非対話で設定の更新と導入を両方許可する
 factory configure auto-tsume --yes --install-deps
 
@@ -339,6 +342,10 @@ factory doctor --verify && factory resume
 ```
 
 `setup` にも `--install-deps` を指定できます。`setup` / `configure` の `--yes` は設定保存だけの許可です。未反映の設定案には `configure <repo> --apply` を使い、その後に導入を確認します。既に設定があり未実行の導入案が残っていれば、`setup` の再実行でも導入を確認します。
+
+`configure` と `setup --redetect` は、対象 repo の直近6件の VM 導入・repo install の実行記録、ログ末尾（各最大8 KiB）、前回の案を検出資料に含めます。既存バージョンが保存した失敗記録も利用します。ログが消えていても記録内のエラーは渡し、既知の秘密値を伏せ、別 repo の実行記録は渡しません。これは判断材料であり、新しい導入案への承認には使いません。
+
+例えば CI の `setup-python` が Python 3.12 を指定していても、VM の apt 配布元に `python3.12` が存在するとは限りません。LLM には失敗した配布方法の原因を見直し、必要なランタイムの版を勝手に下げず、VM と新しい作業 clone で使える導入方法を提案するよう指示します。追加の条件は `--hint` で渡せます。`setup --redetect` は古い VM 導入手順を再実行する前に案を見直し、修正案の反映・実行を保留した場合は古い手順も実行しません。
 
 保存先は `config/dependencies/<alias>.yaml` です。確認中に案が変わった場合や、検出後に repo 設定・基準ブランチが変わった場合は実行を止めます。再試行は同じ案を使い、各確認コマンドが成功する依存性は導入をスキップします。VM の手順は Factory のルートで実行し、`requires_sudo: true` の `install_argv` 全体を sudo で昇格します。root で実行中なら sudo は挟みません。対話実行のパスワード入力は sudo が直接処理し、非対話実行は sudo の認証が必要なら失敗します。確認コマンドと repo の `install` は Factory を操作しているユーザーで実行します。
 

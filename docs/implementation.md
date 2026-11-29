@@ -10,6 +10,7 @@
 | `src/github-setup.ts` | 専用 GitHub App の Manifest 登録、秘密情報の保存、インストール確認と中断後の再開 |
 | `src/discord-setup*.ts` | Discord の接続画面、Bot の照合、招待 URL、参加サーバー・チャンネルの権限確認、接続情報の保存 |
 | `src/configure.ts` | 基準ブランチからの検出資料の収集、LLM による実行コマンドの提案、既存設定の照合と反映 |
+| `src/dependencies.ts` / `provision.ts` | VM 依存性の提案・承認・導入・再確認、保存済み手順の再試行、再検出へ渡す実行履歴とログの収集 |
 | `src/ai-cli.ts` | Codex / Claude Code / OpenCode の選択・起動、用途別のツール権限、構造化出力の正規化 |
 | `src/config.ts` | YAML のスキーマ検証、Task に採用する設定の識別 |
 | `src/store.ts` | SQLite / WAL、Task、履歴、実行・外部操作記録 |

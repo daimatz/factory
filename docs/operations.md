@@ -17,6 +17,8 @@ GitHub は polling モードでは既定 60 秒間隔、webhook モードでは�
 
 プロジェクトから必要な依存性を検出する場合は `factory configure <repo>` を使います。LLM が提案した確認・導入コマンドを承認すると、不足分を導入して結果を確認します。保留・失敗した導入は `factory deps <repo>` で再検出なしに再試行できます。実行中の Run がある場合は停止後に再実行してください。失敗後は停止状態を保つため、導入と `doctor --verify` の成功後に `factory resume` します。
 
+一時的な通信障害なら `factory deps <repo>` で同じ手順を再試行します。取得できないパッケージ名や VM に合わない導入方法なら、`factory configure <repo>` で失敗ログを踏まえて案を作り直し、変更内容を確認して導入します。新しい手順は再承認が必要です。全 repo を見直す `setup --redetect` も、古い導入手順で再び止まる前に再検出へ進みます。
+
 承認した VM の手順は `environment.yaml` の `dependency_setups` に記録し、再構築時の `env apply` でも使います。repo の `install` は作業 clone ごとに実行します。既存の inventory を自動で書き換えないため、`env capture` で記録した厳密なパッケージ集合や固定版と新しい導入が矛盾する場合は停止します。変更内容を確認して inventory と再構築手順を更新してください。
 
 手動で環境を管理する場合は以下の手順です。

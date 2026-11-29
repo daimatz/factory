@@ -60,6 +60,8 @@ LLM は VM の OS・CPU・利用可能なコマンド名も参考に、必要な
 
 保留した導入や失敗後の再試行は `factory deps <repo>` で行えます。LLM に再検出させる必要はありません。`setup` / `configure` の `--yes` は設定保存だけの許可で、導入も事前に許可する非対話実行では `--install-deps` を併用します。承認済みの VM 導入手順は環境定義に保存し、再構築時の `factory env apply` で使います。
 
+「パッケージが見つからない」など導入方法の修正が必要なら `factory configure <repo>` を実行します。前回の手順と失敗ログを LLM に渡して見直し、新しい導入案を確認します。`factory deps` は同じ手順の再実行なので、配布元に存在しないパッケージ名などを自動で変更しません。
+
 OpenCode の対話画面で選んだモデルは Factory に引き継がれません。OpenCode Go の MiniMax M3.1 Flash を使う場合は `--ai opencode --ai-model opencode-go/minimax-m3.1-flash` を指定します。別モデルの ID は `opencode models` で確認できます。[OpenCode のモデル設定とエラーの確認](docs/configuration.md#ai) を参照してください。
 
 **既存 repo の設定をやり直す場合**も、YAML を手で書く必要はありません。同じ `FACTORY_ROOT` で実行します。
