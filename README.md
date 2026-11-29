@@ -15,11 +15,11 @@ flowchart LR
   A --> F[マージ・Issue 完了]
 ```
 
-TypeScript / Node.js、SQLite、Fastify、discord.js で実装しています。AI は Codex CLI または外部コマンドを利用します。Docker は必須ではありません。初期版のワーカー数は VM 全体で 1 です。承認待ちの間は別の Task を処理します。
+TypeScript / Node.js、SQLite、Fastify、discord.js で実装しています。AI は Codex CLI / Claude Code / OpenCode、または外部コマンドを利用します。Docker は必須ではありません。初期版のワーカー数は VM 全体で 1 です。承認待ちの間は別の Task を処理します。
 
 ## インストール
 
-Linux VM に Node.js **24 以上**、npm、Git を用意してください。サービスユーザーで Codex CLI のインストールと認証も済ませます。外部コマンドを使う場合は [AI 設定](docs/configuration.md#ai) を参照してください。
+Linux VM に Node.js **24 以上**、npm、Git を用意してください。**Factory を動かすユーザーで、Codex CLI / Claude Code / OpenCode v2 のいずれかを先にインストール・認証**します。その CLI を使って `factory setup` がプロジェクトの設定を検出し、その後の設計・実装・レビューも実行します。[AI 設定](docs/configuration.md#ai) を参照してください。
 
 ```sh
 git clone https://github.com/daimatz/factory.git
@@ -48,14 +48,23 @@ ssh -L 8787:127.0.0.1:8787 USER@VPS
 export FACTORY_ROOT="$HOME/factory-data"
 factory setup --project example \
   --repo example/web --repo example/api \
-  --github-app --discord-bot
+  --ai codex --github-app --discord-bot
 
-# 自動検出された install/build/test/lint と必須検証を確認する
-${EDITOR:-vi} "$FACTORY_ROOT/config/repositories/web.yaml"
-${EDITOR:-vi} "$FACTORY_ROOT/config/repositories/api.yaml"
-factory doctor --verify
-factory serve
+# 検出結果を実際に検証し、成功したら再開・起動する
+factory doctor --verify && factory resume && factory serve
 ```
+
+`--ai claude` / `--ai opencode` も指定できます。初回に `--ai` を省略すると、利用可能な CLI が一つなら自動選択し、複数なら端末で選びます。LLM が README・言語設定・依存関係・CI を読み、根拠付きで install / build / test / lint と必須検証を提案します。新規 repo は確定できた設定を保存します。不明点がある場合は補足して再検出します。
+
+**既存 repo の設定をやり直す場合**も、YAML を手で書く必要はありません。同じ `FACTORY_ROOT` で実行します。
+
+```sh
+factory configure auto-tsume --ai codex \
+  --hint 'テストは python -m pytest -v tests'
+factory doctor --verify && factory resume
+```
+
+現在の設定と検出案・根拠を表示してから反映を確認します。非対話実行では設定案を保存し、`factory configure auto-tsume --apply` で反映します。初めから更新を許可する場合は `--yes` を付けられます。`configure --ai` は反映時に作成用・レビュー用の標準 AI も変更します。起動済みの Factory は AI 設定変更後に再起動してください。
 
 setup が表示する URL を手元のブラウザーで開きます。GitHub で App を作成すると、そのままインストール画面に進みます。対象 repo をすべて選んでインストールすると、Factory が接続を確認し、clone・ラベル作成・ビルドやテストの設定へ進みます。続けて Discord 用の URL が表示されるので、その URL を開いて設定します。両方の画面は順番に同じポートを使います。
 
@@ -77,7 +86,7 @@ Web からの repo 設定変更は既定で無効です。有効にする場合�
 
 接続情報なしで設定と UI を確認するには、`factory setup --project demo --no-connect --no-discord` と `factory serve` を実行します。外部サービスを使う処理には接続情報が必要です。
 
-setup は再実行でき、既存の repo 設定と環境定義は上書きしません。`--root /path` または `FACTORY_ROOT` でデータ保存先を変更できます。
+setup は再実行できます。必須検証が設定済みの repo は保持し、未設定の repo は設定案を提示します。`setup --redetect` で設定済み repo も再検出できます。更新するのは実行コマンドと必須検証で、マージ・承認方針と VM の環境定義は保持します。`--root /path` または `FACTORY_ROOT` でデータ保存先を変更できます。
 
 ## 依頼からマージまで
 

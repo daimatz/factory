@@ -9,12 +9,14 @@
 | `src/cli.ts` / `setup.ts` | setup、repo 管理、診断、起動、停止・再開 |
 | `src/github-setup.ts` | 専用 GitHub App の Manifest 登録、秘密情報の保存、インストール確認と中断後の再開 |
 | `src/discord-setup*.ts` | Discord の接続画面、Bot の照合、招待 URL、参加サーバー・チャンネルの権限確認、接続情報の保存 |
+| `src/configure.ts` | 基準ブランチからの検出資料の収集、LLM による実行コマンドの提案、既存設定の照合と反映 |
+| `src/ai-cli.ts` | Codex / Claude Code / OpenCode の選択・起動、用途別のツール権限、構造化出力の正規化 |
 | `src/config.ts` | YAML のスキーマ検証、Task に採用する設定の識別 |
 | `src/store.ts` | SQLite / WAL、Task、履歴、実行・外部操作記録 |
 | `src/service.ts` | Issue と Task の対応、要件同期、承認・停止、受付の再送 |
 | `src/engine.ts` | 設計 → 承認 → 実装 → 検証 → レビュー → マージの実行 |
 | `src/git.ts` / `github.ts` | clone、commit、push、PR、レビュー・保護条件の確認 |
-| `src/agent.ts` | Codex / command アダプター、構造化結果の検証 |
+| `src/agent.ts` | 作成・レビューの指示と構造化結果の検証 |
 | `src/policy.ts` | 対象版に結び付いたレビュー・承認、自動マージ条件 |
 | `src/environment.ts` / `backup.ts` | 環境の記録・適用・検証、バックアップと復元 |
 | `src/process.ts` | コマンド実行、タイムアウト、キャンセル、残存プロセスの照合 |
@@ -44,6 +46,8 @@ CI 定義は `.github/workflows/ci.yml` にあります。利用する Actions �
 - GitHub レート制限 403 の待機と再試行、進捗コメント ID、終端 Task の同期省略と reopen
 - 専用 GitHub App の作成・インストール・認証情報保存、複数 repo の選択確認、途中再開、既存認証の保護、state・Cookie・Origin・Host の照合
 - Discord セットアップの Bot 照合・招待・コマンド登録、チャンネル上書き権限の評価と保存時の再確認、既存秘密情報・別コマンドの保持、トークン非表示、Cookie・Origin・Host の照合
+- LLM への README・CI・複数言語の設定資料、Python のテスト設定、新規検出・再検出、根拠・cwd・未確定項目の検証、提案後のコード・設定変更による上書き拒否
+- Codex / Claude Code / OpenCode の CLI 引数、JSON・分割 JSON イベントの正規化、秘密値の除外、失敗・中断時の古い出力の排除（CLI は代替実装）
 - 差分のサイズ上限、設定キャッシュの無効化・読み取り失敗、base 更新競合、操作記録の TTL
 - 作業ファイル・未 push commit の復元、秘密ファイル除外、不正な復元パスの拒否
 - VM 環境変更・検証コマンド変更後に古い検証結果を使用しないこと

@@ -147,7 +147,17 @@ Task スレッド内では `task` を省略できます。承認は最新の進�
 
 ## AI
 
-標準は Codex CLI です。サービスユーザーの PATH から `codex` が実行でき、同じユーザーで認証済みである必要があります。作成用と独立レビュー用に別の実行を起動します。
+Factory を動かすユーザーで AI CLI をインストール・認証してから setup を実行します。CLI の通常起動で利用できる状態にし、サービスの PATH からも見えるようにしてください。作成用と独立レビュー用には別の実行を起動します。
+
+| `--ai` / `adapter` | 実行ファイル | 事前準備 |
+| --- | --- | --- |
+| `codex` | `codex` | [Codex CLI](https://learn.chatgpt.com/docs/codex/cli) のインストールと認証 |
+| `claude` | `claude` | [Claude Code](https://code.claude.com/docs/en/cli-reference) のインストールと認証 |
+| `opencode` | `opencode` | [OpenCode v2](https://opencode.ai/docs/cli/commands) のインストール、プロバイダー認証、モデル設定 |
+
+初回の `setup --ai claude` などで選択すると、`author` と `reviewer` に保存します。省略時はインストール済み CLI が一つなら自動選択し、複数なら対話端末で選択します。非対話実行では `--ai` を明示します。既存設定は選択を引き継ぎます。CLI 不在は GitHub App の作成などに進む前に案内します。
+
+`--ai-model` を省略すると選んだ CLI のモデル設定を使います。OpenCode では一時的な作業ディレクトリからも利用できるよう、ユーザー共通のプロバイダー設定・認証を用意してください。プロジェクト内だけで指定していたモデルは `--ai-model provider/model` で明示できます。CLI の起動確認と認証確認は別で、認証・モデルの利用可否は設定検出の実際の AI 呼び出しで確認します。
 
 ```yaml
 ai:
@@ -162,7 +172,9 @@ ai:
       max_cost_usd: 2
 ```
 
-`model` を指定すると CLI に渡します。作成は workspace-write、レビューは read-only で実行し、最終 JSON をスキーマ検証します。CLI の請求額は取得できないため、`max_cost_usd` は **1 回あたりの予算予約額** です。実費の上限保証ではありません。
+`adapter` は `codex` / `claude` / `opencode` を指定できます。`model` はその CLI に渡します。Codex は作成時 workspace-write、レビュー時 read-only です。Claude Code と OpenCode は作成時に読み書き・コマンド実行、レビュー時に読み取り用ツールを許可します。両者のツール権限制御は OS のサンドボックスとは異なります。最終 JSON は全方式でスキーマ検証します。
+
+CLI に保存した認証を使用します。環境変数で API キーを渡す場合は `credential_env` を明示してください。Factory の GitHub / Discord トークンなどは子プロセスに渡しません。CLI の請求額は取得できないため、`max_cost_usd` は **Task 実行時の1回あたりの予算予約額**です。実費の上限保証ではありません。設定検出は Task の費用集計とは別の AI 呼び出しで、1 repo あたり最大600秒（プロファイル上限が短い場合はその値）です。
 
 外部 AI には command アダプターを使えます。
 
@@ -185,6 +197,8 @@ ai:
 
 stdin に依頼・設計・差分・検証結果を渡し、cwd は作業 clone です。`FACTORY_PHASE`、`FACTORY_REVIEW`、`FACTORY_SCHEMA_FILE`、`FACTORY_RESULT_FILE` を渡します。最終結果を `FACTORY_RESULT_FILE` へ書くか、stdout に JSON だけを返してください。終了コード 0 以外は失敗です。秘密値を含む環境変数は取り除き、指定した `credential_env` の値だけ明示的に渡します。
 
+設定検出でも command アダプターを使う場合は、`FACTORY_PHASE=configure` に対応してください。この場合は cwd が一時ディレクトリになり、stdin の検出資料と `FACTORY_SCHEMA_FILE` に沿ってコマンド・根拠・不明点を返します。以下の開発作業用 JSON とは別の形式です。
+
 ```json
 {
   "summary": "実施・レビューの要約",
@@ -202,7 +216,31 @@ stdin に依頼・設計・差分・検証結果を渡し、cwd は作業 clone 
 
 ## repo のコマンドとマージ条件
 
-setup は Node.js / Go / Rust などの代表的なコマンドを推測します。任意の repo への対応には `commands` と `verification.required_commands` を明示的に調整します。検証未設定のまま成功とは扱いません。
+setup は選択した LLM に、README / CONTRIBUTING / AGENTS、言語・パッケージ設定、ロックファイル、GitHub Actions、実行スクリプトの情報を渡します。Python / Node.js / Go / Rust などを固定の分岐で決めず、その repo の手順を根拠に `commands` と `verification.required_commands` を検出します。複数言語の repo ではコマンドごとの `cwd` を使います。
+
+検出は登録済み基準ブランチの Git 上のファイルを対象とし、未 commit の変更は含みません。代表的な秘密ファイルとシンボリックリンクを除外し、最大60ファイル・1ファイル32 KiB・合計256 KiBに制限します。読み込めなかった設定や不明点は補足して再検出してください。検出中は依存導入・テスト・リポジトリ編集を行いません。CLI は分離した一時ディレクトリで動かし、Claude Code / OpenCode では検出用のツール操作を無効にします。
+
+```sh
+# 既存 repo の設定を検出し、現在の設定・設定案・根拠を確認する
+factory configure auto-tsume --ai codex --hint 'テストは python -m pytest -v tests'
+
+# 非対話実行、または確認時に反映を保留した設定案を適用する
+factory configure auto-tsume --apply
+
+# 検出したコマンド更新を事前に許可する場合
+factory configure auto-tsume --yes
+
+# すべての登録 repo を再検出する場合
+factory setup --redetect
+```
+
+新規 repo の設定は、必須検証が確定できた場合に保存します。既存設定への変更は、対話確認・`--apply`・`--yes` のいずれかで反映します。setup の再実行時も、必須検証が空なら再検出の対象になります。質問が残る場合や必須検証が決まらない場合は成功扱いにせず、`--hint` に補足して再検出します。
+
+設定案は `data/configure/<alias>.json` に保存し、反映前に元の設定と GitHub の最新の基準ブランチを照合します。検出後に変わっていれば再検出が必要です。同名コマンドの既存 `env` は保持し、確認画面では値を伏せます。`configure --ai` / `--ai-model` は反映時に `author` / `reviewer` も更新します。手動で追加した AI プロファイルや repo の割当は保持します。設計・承認・自動マージ・GitHub 必須チェックと VM の構築手順は検出対象に含めません。
+
+保存後は `factory doctor --verify` で別の作業 clone にて実際のコマンドを実行します。Python の仮想環境・依存パッケージもそこで使用できるよう、`install` と `test` の実行環境を合わせます。VM に必要なランタイムは `environment.yaml` / bootstrap に記録してください。失敗した doctor は停止状態を維持するため、修正して成功したら `factory resume` します。起動済みのサービスは AI 設定変更後に再起動してください。
+
+手動での設定もできます。
 
 ```yaml
 version: 1
