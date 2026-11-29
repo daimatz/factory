@@ -211,23 +211,6 @@ export class GitHub {
       });
     }
   }
-  async statusLabel(repo: string, n: number, state: string) {
-    const prefix = this.config.value.tickets.status_label_prefix,
-      name = prefix + state;
-    await this.ensureLabel(repo, name);
-    const issue = await this.issue(repo, n);
-    if (!issue.labels.some((l) => l.name === name))
-      await this.request('POST', `/repos/${repo}/issues/${n}/labels`, { labels: [name] });
-    for (const l of issue.labels.filter((l) => l.name.startsWith(prefix) && l.name !== name))
-      try {
-        await this.request(
-          'DELETE',
-          `/repos/${repo}/issues/${n}/labels/${encodeURIComponent(l.name)}`,
-        );
-      } catch (e) {
-        if (!(e instanceof GitHubError) || e.status !== 404) throw e;
-      }
-  }
   pull(repo: string, n: number) {
     return this.request<Pull>('GET', `/repos/${repo}/pulls/${n}`);
   }

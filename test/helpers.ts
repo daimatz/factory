@@ -118,9 +118,6 @@ export class FakeGitHub extends GitHub {
     );
     return comment.id;
   }
-  override async statusLabel(_repo: string, _n: number, state: string) {
-    this.issueValue.labels = [{ name: 'factory:status:' + state }];
-  }
   override async ensureLabel() {}
   override async closeIssue() {
     this.issueValue.state = 'closed';

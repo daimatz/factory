@@ -259,7 +259,7 @@ export class Service {
           data.repo,
           data.title,
           `${data.body}\n\n依頼元: ${data.source}\n\n${marker}`,
-          [this.config.value.tickets.start_label],
+          [],
         );
       }
       this.store.putOperation(key, 'intake', 'done', { ...data, issue: issue.number });
@@ -592,8 +592,7 @@ export class Service {
   async syncProgress(id: string): Promise<void> {
     const task = this.store.task(id);
     const text = [
-      `## Factory · ${task.state}`,
-      task.reason,
+      '## Factory',
       `設計 PR: ${task.design.url ?? '準備中'}`,
       `実装 PR: ${task.implementation.url ?? '準備中'}`,
       `[Web UI](${this.config.value.server.public_url}/?task=${task.id})`,
@@ -612,7 +611,6 @@ export class Service {
         this.store.change(id, (t) => {
           t.progressCommentId = commentId;
         });
-        await this.github.statusLabel(task.repo, task.issueNumber, task.state);
         this.store.change(id, (t) => {
           t.publishedState = hash(text);
           delete t.syncError;

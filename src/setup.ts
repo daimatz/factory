@@ -21,7 +21,6 @@ import {
   readOptional,
   UserError,
 } from './util.js';
-import { states } from './types.js';
 import { configureGitHubApp } from './github-setup.js';
 import { checkAI, selectAI } from './ai-cli.js';
 import { recoverSetup } from './setup-recovery.js';
@@ -132,8 +131,6 @@ export async function setup(
         throw new UserError(`${repo.github}: GitHub Issues を有効にしてください`);
       await git.clone(repo);
       await github.ensureLabel(repo.github, config.value.tickets.start_label);
-      for (const state of states)
-        await github.ensureLabel(repo.github, config.value.tickets.status_label_prefix + state);
     }
     if (!(await readOptional(inside(path.join(root, 'config'), repo.config)))) {
       await config.saveRepo(repo, repoSchema.parse({ version: 1 }));

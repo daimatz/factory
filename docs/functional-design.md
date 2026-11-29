@@ -450,7 +450,7 @@ Task は Issue に紐付く実行状態として、主状態、待機理由、�
 | `rejected` | 設計・依頼が却下され終了 |
 | `cancelled` | 利用者が取消して終了 |
 
-進行中、回答・承認待ち、`paused`、`blocked` の Issue は open を維持する。Task の主状態を `factory:status:designing` などのラベルで Issue に反映し、Factory の進捗コメントに次の操作と PR リンクを表示する。`completed` では完了、`rejected`・`cancelled` では未実施として Issue を close する。実装のマージ有無を確認して、完了と取消を区別する。
+進行中、回答・承認待ち、`paused`、`blocked` の Issue は open を維持する。工程と次の操作は Factory の画面や通知に表示し、Issue の案内コメントから PR を開けるようにする。`completed` では完了、`rejected`・`cancelled` では未実施として Issue を close する。実装のマージ有無を確認して、完了と取消を区別する。
 
 レビュー通過後、自動マージ条件を満たせば `ready_to_merge`、人間の実装承認が必要なら `awaiting_implementation_approval` へ進む。必須検証に失敗している段階では承認だけを求めず、修正または `blocked` に遷移する。
 
@@ -485,12 +485,11 @@ Issue の同期では本文、コメント、ラベル、担当者、マイル�
 | タイトル・本文・担当者・マイルストーン・通常ラベル | GitHub の値を正とし、Factory のキャッシュで上書きしない |
 | 質問・回答・要件の補足 | Issue コメントへ保存。Discord／Web UI 経由なら実際の入力元も記載 |
 | `factory:requested` | 作業開始の受付。既存 Task があればその状態を返し、再実行は個別に判断 |
-| `factory:status:<主状態>` | Factory の実行状態から一つを付与。手動編集を承認や工程省略の指示に使わない |
-| Factory の進捗コメント | 現在の工程、次の操作、設計・実装 PR を更新。工程の節目は履歴にも残す |
+| Factory の案内コメント | 設計・実装 PR と Web UI へのリンクを一件にまとめる |
 
-Issue の人間が書いた本文やコメントは保存し、Factory は自分の進捗コメントと自分の状態ラベルだけを自動更新する。依頼内容の編集は利用者が明示したときに行い、更新前に最新の内容を読み直す。GitHub 上の直接編集と競合した場合は差を表示して待機し、古い内容で上書きしない。
+Issue の人間が書いた本文やコメントは保存し、Factory は PR への案内コメントを更新する。工程の状態は Factory に記録し、Web UI と Discord で表示する。依頼内容の編集は利用者が明示したときに行い、更新前に最新の内容を読み直す。GitHub 上の直接編集と競合した場合は差を表示して待機し、古い内容で上書きしない。
 
-Factory 自身が同期のために投稿したコメント・ラベル変更には対応する操作記録を持たせる。進捗通知は要件として取り込まず、Discord／Web UI から転記した補足は保存成功後に一度だけ取り込む。Webhook で同じ投稿を受信しても入力や通知を増やさない。イベントの順序だけで状態を決めず、GitHub の最新状態を再取得してから反映する。`factory:requested` を外しても既存 Task は継続し、停止には pause・cancel または Issue の close を使う。
+Factory 自身が同期のために投稿したコメントには対応する操作記録を持たせる。進捗通知は要件として取り込まず、Discord／Web UI から転記した補足は保存成功後に一度だけ取り込む。Webhook で同じ投稿を受信しても入力や通知を増やさない。イベントの順序だけで状態を決めず、GitHub の最新状態を再取得してから反映する。`factory:requested` を外しても既存 Task は継続し、停止には pause・cancel または Issue の close を使う。
 
 Issue の削除・移動やアクセス不能を検出した場合は Task を `blocked` にし、対応先を確認するまで自動 push・マージを止める。移動先へ勝手に同じ Issue を作り直さない。Webhook を使う構成では `issues` と `issue_comment` も購読し、取りこぼしはポーリングで照合する。[GitHub Webhook イベント](https://docs.github.com/en/webhooks/webhook-events-and-payloads#issues)
 
@@ -545,7 +544,6 @@ github:
 tickets:
   provider: github_issues
   start_label: "factory:requested"
-  status_label_prefix: "factory:status:"
 ai:
   profiles:
     author:
@@ -700,7 +698,7 @@ Task 開始時に、`config/` のプロジェクト設定と repo 設定の版�
 
 GitHub Issues はチケットの依頼本文、議論、担当者、マイルストーン、開閉の保存先とする。GitHub は併せて commit、PR、レビュー、チェック、マージ結果を保持する。Factory の DB は Issue と Task の対応、ジョブ、再試行、実行ロック、独自の承認、ポリシー判断、環境の適用記録を保持する。
 
-Issue のキャッシュは一覧表示・変更検出に使い、独立したチケット本文として編集しない。実行の監査用には、その時点で採用した Issue の内容を版として保存する。GitHub と食い違った場合は情報ごとの保存先に従い、Issue の直接編集を取り込み、Factory の実行状態は進捗コメントと状態ラベルへ再反映する。履歴を失ったときに、Issue の状態ラベルだけから承認済みや実行済みと判断しない。
+Issue のキャッシュは一覧表示・変更検出に使い、独立したチケット本文として編集しない。実行の監査用には、その時点で採用した Issue の内容を版として保存する。GitHub と食い違った場合は情報ごとの保存先に従い、Issue の直接編集を取り込み、Factory の実行状態は Web UI と Discord に表示する。履歴を失ったときは過去のラベルだけで承認済みや実行済みと判断しない。
 
 承認、指摘の扱い、ポリシー判断の履歴は追記で残し、過去の判断を上書きしない。設計から実装・マージまで、対象 SHA と採用した設定版を使って根拠をたどれるようにする。
 
@@ -820,7 +818,7 @@ Factory はプロジェクトの専用 VM として運用し、設定、開発�
 | AC-25 | 既存 Issue の指定または開始ラベルで実行でき、同じ Issue の重複開始や、別 repo の同番号 Issue の取り違えがない |
 | AC-26 | 設計 PR のマージでは Issue が open を維持し、実装 PR のマージ後に完了する。既定以外の基準ブランチでも close を同期できる |
 | AC-27 | Issue 本文・コメントの変更、close・reopen が実行状態へ反映され、未評価の要件変更や未完了の同期がある間はマージしない |
-| AC-28 | Issue 作成の応答喪失、コメント再送、ラベル同期から、Issue・Task・通知の重複やループが発生しない |
+| AC-28 | Issue 作成の応答喪失やコメント再送から、Issue・Task・通知の重複やループが発生しない |
 | AC-29 | Factory の DB がない状態でも Issue 一覧を読めるが、過去の作業をラベルだけで自動再開・承認済みにしない |
 | AC-30 | Issue の人間が書いた本文・コメント・通常ラベルを同期処理で上書きせず、削除・移動・アクセス不能時は実行を止める |
 | AC-31 | セットアップの取得不能パッケージ・未対応オプション・導入後の確認失敗・repo install 失敗を、同じ操作内で調査・修正案・再承認・再実行につなぎ、成功済みの導入を確認して継続できる |
