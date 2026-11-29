@@ -639,26 +639,59 @@ export class Engine {
         await this.reviseDesign(task, result.summary);
         return;
       }
-      revision.iterations++;
+      const blockers = result.findings
+        .filter((finding) => task.config.review.blocking_severities.includes(finding.severity))
+        .map((finding) => `${finding.file}: ${finding.message}`);
+      blockers.push(...result.questions);
+      if (result.design_changed) blockers.push('設計変更の要否を確認してください');
+      if (phase === 'implementation') {
+        if (!result.acceptance.length) blockers.push('受け入れ条件の検証結果がありません');
+        for (const criterion of result.acceptance)
+          if (!criterion.passed || !criterion.evidence.trim())
+            blockers.push(
+              `受け入れ条件「${criterion.criterion}」: ${criterion.evidence || '根拠なし'}`,
+            );
+      }
+      const prior = revision.reviewRepair;
+      const previous = prior?.inputHash === task.inputHash ? prior : undefined;
+      const tree = (await this.git.command(dir, ['rev-parse', 'HEAD^{tree}'], signal)).trim();
+      const progress =
+        previous &&
+        previous.tree !== tree &&
+        result.resolved_blockers?.some(({ id, evidence }) => {
+          const problem = previous.blockers[id - 1];
+          return problem && evidence.trim() && !blockers.includes(problem);
+        });
+      const stalled = previous && !progress ? previous.stalled + 1 : 0;
+      revision.reviewRepair = {
+        sha: revision.sha!,
+        tree,
+        inputHash: task.inputHash,
+        blockers,
+        stalled,
+      };
       revision.feedback = JSON.stringify(result);
-      if (
-        recoveryDecision(
-          'repair',
-          revision.iterations - 1,
-          task.config.review.max_fix_iterations,
-        ) === 'exhausted'
-      ) {
-        this.store.save(task);
-        throw new UserError('AI レビューの修正回数上限に達しました');
+      const limit = task.config.review.max_fix_iterations;
+      if (stalled >= limit) {
+        this.block(
+          task,
+          limit === 0
+            ? 'AI レビューに指摘が残っています。自動修正は設定で無効です'
+            : `AI レビューの修正が ${stalled} 回続きましたが、指摘の解消を確認できませんでした`,
+        );
+        return;
       }
       this.save(
         task,
         phase === 'design' ? 'designing' : 'implementing',
-        'AI レビューの指摘を修正します',
+        progress
+          ? '前回の指摘の解消を確認しました。残りの指摘を修正します'
+          : 'AI レビューの指摘を修正します',
       );
       return;
     }
     await this.guard(task, signal);
+    delete revision.reviewRepair;
     revision.approvalAfter = now();
     await this.github.ready(task.repo, fresh);
     if (phase === 'design') {

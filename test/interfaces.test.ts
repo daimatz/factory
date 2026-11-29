@@ -4,7 +4,7 @@ import { createHmac } from 'node:crypto';
 import { readFile, writeFile, mkdir, symlink } from 'node:fs/promises';
 import path from 'node:path';
 import * as tar from 'tar';
-import { fixture, advance, approve } from './helpers.js';
+import { fixture, advance, approve, result } from './helpers.js';
 import { createWeb } from '../src/web.js';
 import { backup, restore } from '../src/backup.js';
 import { Config, repoSchema, projectSchema } from '../src/config.js';
@@ -228,6 +228,46 @@ test('command AI アダプターは stdin と構造化 JSON を処理しトー�
     else process.env.GITHUB_TOKEN = previous;
   }
 });
+test('設計の再レビューは方式の評価と前回の指摘を渡し、解消根拠を受け取る', async (t) => {
+  const f = await fixture();
+  t.after(f.close);
+  const task = await f.service.start('web#1');
+  task.design.reviewRepair = {
+    sha: 'previous-sha',
+    tree: 'previous-tree',
+    inputHash: task.inputHash,
+    blockers: ['正常版に戻る条件が未定義'],
+    stalled: 1,
+  };
+  const resolution = { id: 1, evidence: 'docs/design.md に復旧条件を定義した' };
+  const script = path.join(f.dir, 'review.mjs');
+  await writeFile(
+    script,
+    `import fs from 'node:fs';
+let prompt = '';
+for await (const chunk of process.stdin) prompt += chunk;
+const schema = JSON.parse(fs.readFileSync(process.env.FACTORY_SCHEMA_FILE, 'utf8'));
+if (!prompt.includes('Review the design approach first') ||
+    !prompt.includes('正常版に戻る条件が未定義') ||
+    !schema.required.includes('resolved_blockers')) process.exit(2);
+console.log(JSON.stringify(${JSON.stringify({ ...result, resolved_blockers: [resolution] })}));`,
+  );
+  const output = await new Agent().execute(
+    { adapter: 'command', argv: [process.execPath, script], timeout_seconds: 10, max_cost_usd: 1 },
+    {
+      task,
+      phase: 'design',
+      review: true,
+      workspace: f.root,
+      designPath: 'docs/design.md',
+      references: [],
+    },
+    path.join(f.dir, 'review-artifacts'),
+    new AbortController().signal,
+  );
+  assert.deepEqual(output.result.resolved_blockers, [resolution]);
+});
+
 test('実行プロセスのキャンセル・タイムアウトが有効', async () => {
   const controller = new AbortController(),
     timer = setTimeout(() => controller.abort(), 100);

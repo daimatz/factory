@@ -613,6 +613,9 @@ export class Service {
           t.runtimeHash !== this.config.runtimeHash(this.config.repository(t.repo));
         if ((t.state === 'clarifying' || t.previousState === 'clarifying') && !t.design.mergedSha)
           t.designClarificationAsked = true;
+        const repair = t[phase].reviewRepair;
+        if (t.state === 'blocked' && repair && repair.stalled >= t.config.review.max_fix_iterations)
+          delete t[phase].reviewRepair;
         t.generation++;
         t.config = config;
         t.configHash = hash(config);

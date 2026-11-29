@@ -185,10 +185,67 @@ test('AI 指摘を同じ PR で修正する', async (t) => {
   };
   const task = await f.service.start('web#1');
   const current = await advance(f, task.id, 'awaiting_design_approval');
-  assert.equal(current.design.iterations, 1);
+  assert.equal(current.design.reviewRepair, undefined);
+  assert.match(f.agent.calls[2]!.task.design.reviewRepair!.blockers[0]!, /要件が不足/);
   assert.equal(f.github.pullValues.length, 1);
   assert.equal(f.agent.calls.length, 4);
 });
+
+test('修正で前の指摘が解消された間は、3 回を超えても同じ Draft PR を改善する', async (t) => {
+  const f = await fixture();
+  t.after(f.close);
+  let reviews = 0;
+  f.agent.hook = async (input) => {
+    if (!input.review) return;
+    const ordinal = ++reviews;
+    if (ordinal === 5) return result;
+    const previous = input.task.design.reviewRepair;
+    if (ordinal > 1) {
+      assert.equal(previous?.stalled, 0);
+      assert.match(previous!.blockers[0]!, new RegExp(`指摘 ${ordinal - 1}$`));
+    }
+    return {
+      ...result,
+      findings: [{ severity: 'high', file: input.designPath, line: 1, message: `指摘 ${ordinal}` }],
+      ...(previous
+        ? { resolved_blockers: [{ id: 1, evidence: `${input.designPath}: 修正済み` }] }
+        : {}),
+    };
+  };
+  const task = await f.service.start('web#1');
+  const approvedVersion = await advance(f, task.id, 'awaiting_design_approval');
+  assert.equal(reviews, 5);
+  assert.equal(f.github.pullValues.length, 1);
+  assert.equal(approvedVersion.design.approval, undefined);
+});
+
+test('同じ指摘が残る修正を上限で止め、再開時に進展をあらためて評価する', async (t) => {
+  const f = await fixture();
+  t.after(f.close);
+  let reviews = 0;
+  f.agent.hook = async (input) => {
+    if (!input.review) return;
+    if (++reviews === 5) return result;
+    return {
+      ...result,
+      findings: [
+        { severity: 'high', file: input.designPath, line: reviews, message: '復旧条件が不足' },
+      ],
+      resolved_blockers: [{ id: 1, evidence: '設計書を更新しました' }],
+    };
+  };
+  const task = await f.service.start('web#1');
+  const blocked = await advance(f, task.id, 'blocked');
+  assert.equal(reviews, 4);
+  assert.equal(blocked.design.reviewRepair?.stalled, 3);
+  assert.match(blocked.reason, /指摘の解消を確認できませんでした/);
+  assert.equal(f.github.pullValues[0]?.draft, true);
+  const resumed = await f.service.action(task.id, 'resume', { actor: 'human' });
+  assert.equal(resumed.design.reviewRepair, undefined);
+  await advance(f, task.id, 'awaiting_design_approval');
+  assert.equal(f.github.pullValues.length, 1);
+});
+
 test('Issue の close は取消、reopen は確認待ちに戻す', async (t) => {
   const f = await fixture();
   t.after(() => f.close());

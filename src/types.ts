@@ -69,6 +69,7 @@ export interface AgentResult {
   summary: string;
   questions: string[];
   findings: Finding[];
+  resolved_blockers?: { id: number; evidence: string }[];
   risk: 'low' | 'medium' | 'high' | 'unknown';
   design_changed: boolean;
   acceptance: { criterion: string; evidence: string; passed: boolean }[];
@@ -98,6 +99,13 @@ export interface Revision {
   approval?: { sha: string; inputHash: string; actor: string; source: string; at: string };
   feedback?: string;
   authorQuestions?: { sha: string; inputHash: string; items: string[] };
+  reviewRepair?: {
+    sha: string;
+    tree: string;
+    inputHash: string;
+    blockers: string[];
+    stalled: number;
+  };
   iterations: number;
   approvalAfter?: string;
   handledReviews?: string[];

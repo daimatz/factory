@@ -295,7 +295,7 @@ limits:
 
 argv はシェルを通しません。必要なら repo 内のスクリプトを呼び出します。`cwd` は作業 clone 内、`env` はコマンド固有の環境変数です。`commands.install` は必須検証の前に実行します。コマンドが追跡対象ファイルや未除外の成果物を変更したままの場合、検証は停止します。
 
-`review.max_fix_iterations` は既定 3、`review.blocking_severities` は critical / high / medium です。設計・実装ごとに修正回数を数え、上限で blocked にします。
+`review.blocking_severities` の既定は critical / high / medium です。`review.max_fix_iterations` の既定は 3 です。AI レビューでは、前回の指摘の解消を確認できなかった修正がこの回数だけ連続すると停止します。成果物が変わり、レビューで前回の指摘の解消を根拠付きで確認できれば、連続回数をリセットします。`0` で自動修正を無効にします。検証・CI や AI の出力形式エラーからの修復は、レビューと別に修正回数を数えます。Task の実行時間上限は全工程に適用します。
 
 `verification.github_timeout_seconds` は GitHub のマージ条件を待つ時間で、既定 3600 秒です。超過すると理由を表示して blocked にします。条件を解消して再開すると待機時間をリセットします。
 
