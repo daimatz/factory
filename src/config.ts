@@ -18,6 +18,10 @@ export const githubRepository = z
   .string()
   .regex(/^[\w.-]+\/[\w.-]+$/)
   .refine((name) => name.split('/').every((p) => p !== '.' && p !== '..'), 'owner/repo が不正です');
+// Keep the normalized v1 defaults for existing Task, proposal and dependency-plan hashes.
+// These values have no effect on AI execution.
+const legacyProfileCost = 2;
+const legacyTaskBudget = 10;
 const profile = z
   .object({
     adapter: z.enum(['codex', 'claude', 'opencode', 'command']).default('codex'),
@@ -25,7 +29,7 @@ const profile = z
     model: z.string().optional(),
     credential_env: z.string().optional(),
     timeout_seconds: z.number().positive().default(1800),
-    max_cost_usd: z.number().positive().default(2),
+    max_cost_usd: z.number().positive().default(legacyProfileCost),
   })
   .strict();
 export const repoSchema = z
@@ -134,12 +138,12 @@ export const repoSchema = z
       .object({
         concurrent_tasks: z.literal(1).default(1),
         max_active_minutes_per_task: z.number().positive().default(60),
-        max_ai_cost_usd_per_task: z.number().positive().default(10),
+        max_ai_cost_usd_per_task: z.number().positive().default(legacyTaskBudget),
       })
       .default({
         concurrent_tasks: 1,
         max_active_minutes_per_task: 60,
-        max_ai_cost_usd_per_task: 10,
+        max_ai_cost_usd_per_task: legacyTaskBudget,
       }),
   })
   .strict();
@@ -220,8 +224,8 @@ export const projectSchema = z
       }),
     ai: z.object({ profiles: z.record(z.string(), profile) }).default({
       profiles: {
-        author: { adapter: 'codex', timeout_seconds: 1800, max_cost_usd: 2 },
-        reviewer: { adapter: 'codex', timeout_seconds: 1800, max_cost_usd: 2 },
+        author: { adapter: 'codex', timeout_seconds: 1800, max_cost_usd: legacyProfileCost },
+        reviewer: { adapter: 'codex', timeout_seconds: 1800, max_cost_usd: legacyProfileCost },
       },
     }),
     environment: z
@@ -248,6 +252,13 @@ export const projectSchema = z
   .strict();
 export type ProjectConfig = z.infer<typeof projectSchema>;
 export type RepoConfig = z.infer<typeof repoSchema>;
+export function repoConfigYaml(config: RepoConfig): string {
+  const { max_ai_cost_usd_per_task, ...limits } = config.limits;
+  return stringify({
+    ...config,
+    limits: max_ai_cost_usd_per_task === legacyTaskBudget ? limits : config.limits,
+  });
+}
 export type Repository = ProjectConfig['repositories'][number];
 export type AIProfile = z.infer<typeof profile>;
 
@@ -354,12 +365,21 @@ export class Config {
     return result;
   }
   async save() {
-    await atomicWrite(path.join(this.root, 'config/factory.yaml'), stringify(this.value));
+    const profiles = Object.fromEntries(
+      Object.entries(this.value.ai.profiles).map(([name, value]) => {
+        const { max_cost_usd, ...settings } = value;
+        return [name, max_cost_usd === legacyProfileCost ? settings : value];
+      }),
+    );
+    await atomicWrite(
+      path.join(this.root, 'config/factory.yaml'),
+      stringify({ ...this.value, ai: { profiles } }),
+    );
   }
   async saveRepo(repo: Repository, value: unknown) {
     await atomicWrite(
       inside(path.join(this.root, 'config'), repo.config),
-      stringify(this.validateRepoConfig(value)),
+      repoConfigYaml(this.validateRepoConfig(value)),
     );
   }
   async environmentHash(): Promise<string> {

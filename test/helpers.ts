@@ -286,7 +286,6 @@ export async function fixture() {
     env: {},
   };
   rc.verification.required_commands = ['test'];
-  rc.limits.max_ai_cost_usd_per_task = 100;
   await config.saveRepo(config.value.repositories[0]!, rc);
   const remote = path.join(dir, 'remote.git');
   await checked(['git', 'init', '--bare', '--initial-branch=main', remote]);

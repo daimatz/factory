@@ -202,19 +202,39 @@ test('GitHub の必須条件が不足している間は承認済みでもマー�
   assert.equal(f.store.task(task.id).state, 'design_merging');
   assert.match(f.store.task(task.id).reason, /CI pending/);
 });
-test('予算上限は次の AI 実行を止める', async (t) => {
+test('旧予算上限で停止した Task を既存設定のまま再開して設計とレビューを続ける', async (t) => {
   const f = await fixture();
   t.after(() => f.close());
   const repo = f.config.value.repositories[0]!,
     rc = await f.config.repoConfig(repo);
+  assert.doesNotMatch(
+    await readFile(path.join(f.root, 'config', repo.config), 'utf8'),
+    /max_ai_cost_usd_per_task/,
+  );
+  assert.doesNotMatch(
+    await readFile(path.join(f.root, 'config/factory.yaml'), 'utf8'),
+    /max_cost_usd/,
+  );
   rc.limits.max_ai_cost_usd_per_task = 1;
+  f.config.value.ai.profiles.author!.max_cost_usd = 12;
+  await f.config.save();
   await f.config.saveRepo(repo, rc);
   const task = await f.service.start('web#1');
-  await advance(f, task.id, 'designing');
-  await f.engine.tick();
-  assert.equal(f.store.task(task.id).state, 'blocked');
-  assert.match(f.store.task(task.id).reason, /予算/);
-  assert.equal(f.agent.calls.length, 0);
+  f.store.change(task.id, (current) => {
+    current.state = 'blocked';
+    current.previousState = 'designing';
+    current.reason = 'AI 予算の上限に達しました（プロファイル単価による予約）';
+    current.costUsd = 10;
+  });
+  const resumed = await f.service.action(task.id, 'resume', { actor: 'human' });
+  assert.equal(resumed.configHash, task.configHash);
+  assert.equal(resumed.runtimeHash, task.runtimeHash);
+  assert.equal(resumed.design.number, task.design.number);
+  const reviewed = await advance(f, task.id, 'awaiting_design_approval');
+  assert.ok(reviewed.design.pr);
+  assert.equal(f.agent.calls.length, 2);
+  assert.equal(reviewed.costUsd, 10);
+  assert.ok(f.store.runs(task.id).every((run) => !('estimated_cost_usd' in run.body)));
 });
 
 test('検証コマンドの失敗を修正し、成功後にレビューする', async (t) => {

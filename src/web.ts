@@ -4,7 +4,8 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { z } from 'zod';
-import { parse, stringify } from 'yaml';
+import { parse } from 'yaml';
+import { repoConfigYaml } from './config.js';
 import { Service } from './service.js';
 import { environmentStatus } from './environment.js';
 import { hash, inside, redact, UserError } from './util.js';
@@ -162,7 +163,7 @@ export async function createWeb(service: Service) {
   app.get<{ Params: { alias: string } }>('/api/repositories/:alias/config', async (req) => {
     const repo = config.repository(req.params.alias),
       value = await config.repoConfig(repo);
-    return { yaml: stringify(value), revision: hash(value), writable: canConfigure() };
+    return { yaml: repoConfigYaml(value), revision: hash(value), writable: canConfigure() };
   });
   app.put<{ Params: { alias: string } }>('/api/repositories/:alias/config', async (req) => {
     if (!canConfigure())

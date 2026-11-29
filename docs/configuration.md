@@ -150,7 +150,7 @@ Task スレッド内では `task` を省略できます。承認は最新の進�
 
 モデル変更の対象は **この Factory のプロジェクト全体** です。Task スレッドから操作しても対象は変わりません。`profile` を省略すると標準の `author` と `reviewer`、指定するとその既存プロファイルだけを変更します。標準設定では `author` が設計・実装、`reviewer` が独立レビューを担当します。独自のプロファイル名も指定でき、repo ごとの割当は変えません。作成用とレビュー用の CLI が異なる場合は、モデル ID の取り違えを防ぐため `profile` が必須です。
 
-モデルだけを `config/factory.yaml` に保存し、起動中の Factory に反映します。CLI の種類・認証・予算設定は保持します。Codex / Claude Code / OpenCode に対応し、`command` アダプターでは外部コマンド側でモデルを設定してください。モデル ID の形式と CLI の起動を確認しますが、利用権限や残り利用枠は次の AI 呼び出しで確認します。
+モデルだけを `config/factory.yaml` に保存し、起動中の Factory に反映します。CLI の種類と認証設定を引き継ぎます。Codex / Claude Code / OpenCode に対応し、`command` アダプターでは外部コマンド側でモデルを設定してください。モデル ID の形式と CLI の起動を確認しますが、利用権限や残り利用枠は次の AI 呼び出しで確認します。
 
 新規 Task は変更後のモデルを使います。**未完了の既存 Task はすべて停止し、`/factory resume task:F-...` で再開すると設計から再評価します。** 既存のレビュー・検証・承認を使って続行することはありません。古いローカル成果物と判断履歴は残り、未マージの旧 PR は再開後に終了します。完了・取消・却下済み Task と Factory 全体の停止状態は変更しません。同じモデルの再指定や同じ操作の再配信では、追加の停止や設定の巻き戻しを行いません。変更者・変更前後のモデルと、各 AI 実行で指定したプロファイル・モデルを記録します。
 
@@ -190,16 +190,14 @@ ai:
     author:
       adapter: codex
       timeout_seconds: 1800
-      max_cost_usd: 2
     reviewer:
       adapter: codex
       timeout_seconds: 1800
-      max_cost_usd: 2
 ```
 
 `adapter` は `codex` / `claude` / `opencode` を指定できます。`model` はその CLI に渡します。Codex は作成時 workspace-write、レビュー時 read-only です。Claude Code と OpenCode は作成時に読み書き・コマンド実行、レビュー時に読み取り用ツールを許可します。両者のツール権限制御は OS のサンドボックスとは異なります。最終 JSON は全方式でスキーマ検証します。
 
-CLI に保存した認証を使用します。環境変数で API キーを渡す場合は `credential_env` を明示してください。Factory の GitHub / Discord トークンなどは子プロセスに渡しません。CLI の請求額は取得できないため、`max_cost_usd` は **Task 実行時の1回あたりの予算予約額**です。実費の上限保証ではありません。設定検出は Task の費用集計とは別の AI 呼び出しで、1 repo あたり最大600秒（プロファイル上限が短い場合はその値）です。
+CLI に保存した認証を使用します。環境変数で API キーを渡す場合は `credential_env` を明示してください。Factory の GitHub / Discord トークンなどは子プロセスに渡しません。AI の利用枠と実費は接続先のサービスが管理します。旧設定の `max_cost_usd` と `limits.max_ai_cost_usd_per_task` は互換性のため読み込み、実行判定には使いません。旧上限で停止した Task は、更新後に個別に再開できます。設定検出の AI 呼び出しは1回あたり最大600秒です。プロファイルの制限が短い場合はその値を使います。
 
 外部 AI には command アダプターを使えます。
 
@@ -211,13 +209,11 @@ ai:
       argv: ["/opt/factory-agents/author"]
       credential_env: MY_AI_API_KEY
       timeout_seconds: 1800
-      max_cost_usd: 2
     reviewer:
       adapter: command
       argv: ["/opt/factory-agents/reviewer"]
       credential_env: MY_AI_API_KEY
       timeout_seconds: 900
-      max_cost_usd: 1
 ```
 
 stdin に依頼・設計・差分・検証結果を渡し、cwd は作業 clone です。`FACTORY_PHASE`、`FACTORY_REVIEW`、`FACTORY_SCHEMA_FILE`、`FACTORY_RESULT_FILE` を渡します。最終結果を `FACTORY_RESULT_FILE` へ書くか、stdout に JSON だけを返してください。終了コード 0 以外は失敗です。秘密値を含む環境変数は取り除き、指定した `credential_env` の値だけ明示的に渡します。
@@ -293,7 +289,6 @@ merge:
 limits:
   concurrent_tasks: 1
   max_active_minutes_per_task: 60
-  max_ai_cost_usd_per_task: 10
 ```
 
 argv はシェルを通しません。必要なら repo 内のスクリプトを呼び出します。`cwd` は作業 clone 内、`env` はコマンド固有の環境変数です。`commands.install` は必須検証の前に実行します。コマンドが追跡対象ファイルや未除外の成果物を変更したままの場合、検証は停止します。

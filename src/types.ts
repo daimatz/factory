@@ -64,7 +64,6 @@ export interface AgentResult {
   risk: 'low' | 'medium' | 'high' | 'unknown';
   design_changed: boolean;
   acceptance: { criterion: string; evidence: string; passed: boolean }[];
-  cost_usd?: number;
 }
 export interface ReviewResult extends AgentResult {
   sha: string;
@@ -118,7 +117,8 @@ export interface Task {
   implementation: Revision;
   verification?: Verification;
   activeMilliseconds: number;
-  costUsd: number;
+  /** Reservation total saved by versions that enforced an internal budget. */
+  costUsd?: number;
   runs: number;
   discordThread?: string;
   discordMessage?: string;
