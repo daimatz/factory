@@ -41,32 +41,23 @@ function print(value: unknown) {
 program
   .command('setup')
   .description('repo と接続・実行環境を設定')
-  .option('--project <name>')
-  .option('--repo <owner/repo>', '複数回指定可能', (v: string, p: string[]) => [...p, v], [])
+  .option('--project <name>', '初回に登録するプロジェクト名')
+  .option(
+    '--repo <owner/repo>',
+    '対象 repo（複数回指定可能）',
+    (v: string, p: string[]) => [...p, v],
+    [],
+  )
   .option('--no-connect', '外部接続せず設定のひな型だけ作成')
-  .option('--no-discord')
   .option('--ai <provider>', 'セットアップ済みの AI: codex / claude / opencode')
   .option('--ai-model <model>', '使用モデル（OpenCode は provider/model、省略時は CLI の既定）')
-  .option('--redetect', '設定済み repo の実行コマンドも LLM で再検出')
-  .option('--hint <text>', '設定検出への補足（テスト手順など）')
-  .option('--yes', '検出した既存 repo の設定更新も反映')
-  .option('--install-deps', '表示した VM 依存の導入・repo の install の実行も許可')
-  .option('--reset-recovery', '保存済みの復旧上限を確認のうえリセット')
-  .option('--github-app', 'ブラウザーで専用 GitHub App を作成し、接続を自動設定')
-  .option('--github-port <port>', 'GitHub セットアップ画面のローカルポート', Number, 8787)
-  .option('--discord-bot', 'ブラウザーで Discord Bot の招待・接続を設定')
-  .option('--discord-port <port>', 'Discord セットアップ画面のローカルポート', Number, 8787)
-  .option('--application <id>')
-  .option('--guild <id>')
-  .option('--channel <id>')
   .option('--restore', '復元済み状態から設定を再構築')
-  .action(async (o) => {
-    const config = await setup(root(), { ...o, repos: o.repo });
-    if (o.connect !== false && !o.discordBot && config.value.discord.enabled) {
+  .action(async ({ repo: repos, ...options }) => {
+    const config = await setup(root(), { ...options, repos });
+    if (options.connect !== false) {
       const d = config.value.discord;
-      if (d.application_id && d.guild_id && d.channel_id && process.env[d.bot_token_env])
-        await registerCommands(config);
-      else print('Discord は未設定です。factory discord-setup で接続情報を設定してください。');
+      if (!d.application_id || !d.guild_id || !d.channel_id || !process.env[d.bot_token_env])
+        print('Discord を使う場合は factory discord-setup で接続してください。');
     }
     print(
       `設定しました: ${config.root}\nfactory doctor で設定を確認し、factory serve で起動してください。`,
@@ -79,26 +70,16 @@ program
   .option('--ai <provider>', '使用する AI: codex / claude / opencode')
   .option('--ai-model <model>', '使用モデル（OpenCode は provider/model、省略時は CLI の既定）')
   .option('--hint <text>', 'README・CI にない手順や、検出への補足')
-  .option('--apply', '保存済みの設定案を確認して反映')
-  .option('--yes', '今回検出した設定を反映')
-  .option('--install-deps', '表示した VM 依存の導入・repo の install の実行も許可')
-  .option('--reset-recovery', '保存済みの復旧上限を確認のうえリセット')
   .action(async (ref, o) => {
     await configureRepository(await Config.load(root()), ref, o);
   });
 program
   .command('deps')
-  .description('保存済みの依存セットアップ案を確認して実行・再試行')
+  .description('保存済みの設定案・依存セットアップを確認して続行')
   .argument('<repo>', '登録済み repo の alias または owner/repo')
-  .option('--yes', '保存済みの依存セットアップ案の実行を許可')
-  .option('--reset-recovery', '保存済みの復旧上限を確認のうえリセット')
-  .action(async (ref, o) => {
+  .action(async (ref) => {
     const config = await Config.load(root());
-    await recoverSetup(config, config.repository(ref), {
-      required: true,
-      installYes: o.yes,
-      resetRecovery: o.resetRecovery,
-    });
+    await recoverSetup(config, config.repository(ref), { required: true });
   });
 program
   .command('doctor')
@@ -268,8 +249,7 @@ task
 program
   .command('discord-setup')
   .description('ブラウザーで Discord Bot を招待し、サーバー・チャンネルを選択')
-  .option('--port <port>', 'セットアップ画面のローカルポート', Number, 8787)
-  .action(async (o) => configureDiscord(await Config.load(root()), o.port));
+  .action(async () => configureDiscord(await Config.load(root())));
 program
   .command('discord-register')
   .description('Discord の /factory コマンドを登録')

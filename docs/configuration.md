@@ -31,7 +31,7 @@ factory-data/
 ### 専用 GitHub App の自動セットアップ
 
 ```sh
-factory setup --project example --repo OWNER/REPO --github-app
+factory setup --project example --repo OWNER/REPO
 ```
 
 利用者が所有する非公開の GitHub App を [GitHub App Manifest](https://docs.github.com/en/apps/sharing-github-apps/registering-a-github-app-from-a-manifest) で登録します。対象 repo の所有者を調べ、個人アカウントと Organization の作成画面を切り替えます。自動設定する全 repo は同じ所有者にそろえてください。個人 repo ならその所有者、Organization なら App を作成・インストールできる利用者として GitHub にログインします。
@@ -43,11 +43,11 @@ factory setup --project example --repo OWNER/REPO --github-app
 
 App ID、秘密鍵、Installation ID を手でコピーする操作はありません。Installation ID はブラウザーから渡された値を採用せず、App の鍵で GitHub に問い合わせて全対象 repo へのアクセスと権限を確認します。App の情報は `secrets/github.json` と `secrets/github-app-<App ID>.pem` に保存します。保存ファイルは所有者のみ読み書き可能、秘密情報のディレクトリは所有者のみアクセス可能にします。同期は `polling` に設定します。
 
-セットアップ画面は一時的に `127.0.0.1:8787` だけで待ち受けます。VPS では手元の端末で `ssh -L 8787:127.0.0.1:8787 USER@VPS` を実行してから setup を実行します。すでに SSH 接続中なら、別の手元の端末で `ssh -N -L 8787:127.0.0.1:8787 USER@VPS` を開けます。ブラウザーではターミナルが表示する `127.0.0.1` の URL をそのまま使ってください。`--github-port 8788` で変更する場合は SSH の両方のポートもそろえます。
+セットアップ画面は一時的に `127.0.0.1:8787` だけで待ち受けます。VPS では手元の端末で `ssh -L 8787:127.0.0.1:8787 USER@VPS` を実行してから setup を実行します。すでに SSH 接続中なら、別の手元の端末で `ssh -N -L 8787:127.0.0.1:8787 USER@VPS` を開けます。ブラウザーではターミナルが表示する `127.0.0.1` の URL をそのまま使ってください。8787 が使用中なら別のポートで起動します。表示された SSH コマンドを使ってください。
 
 この構成では Manifest の `hook_attributes` を省略し、イベントも購読しません。ループバック URL はブラウザーの戻り先にだけ使います。旧版で `Hook url is not supported ... (127.0.0.1)` と表示された場合は、待機中の setup を Ctrl+C で終了し、修正版をビルド・インストールしてから同じ setup コマンドを再実行してください。古い GitHub のエラー画面から再送せず、新しく表示されたセットアップ URL を開きます。
 
-既存の GitHub App 接続設定があれば再利用し、上書きしません。`GITHUB_TOKEN` など `github.token_env` に指定した環境変数が設定済みなら、その値が優先されるため自動セットアップは停止します。App を使う場合はプロセス環境と `secrets.env` から外します。既存トークンを使う場合は `--github-app` を省略してください。`--no-connect` との同時指定はできません。
+`setup` は既存の GitHub App 接続設定を再利用します。`GITHUB_TOKEN` など `github.token_env` が設定済みなら、その値を優先します。どちらも未設定の場合に専用 App の作成画面へ進みます。
 
 待機は30分で終了し、Ctrl+C でも中断できます。作成済み App の情報は `secrets/github.json.pending` に秘密鍵と一緒に保存され、同じコマンドを再実行するとインストール確認から再開します。完了するとこの途中ファイルは削除します。GitHub の登録コード交換そのものが通信障害などで失敗した場合は、作成された App と鍵の取得結果を確定できないことがあります。その場合は GitHub 側の App 設定を確認し、必要なら以下の手動設定で接続してください。
 
@@ -92,7 +92,7 @@ GitHub の必須レビューには GitHub 上のレビューが必要です。Di
 
 ## Discord
 
-既存の Factory では、サービスと同じユーザー・`FACTORY_ROOT` で `factory discord-setup` を実行します。初回 setup に含める場合は `factory setup --project example --repo owner/repo --github-app --discord-bot` を使います。
+新規セットアップでは Discord は無効です。利用する場合は、サービスと同じユーザー・`FACTORY_ROOT` で `factory discord-setup` を実行します。
 
 ```sh
 # 手元の端末から VPS に接続
@@ -110,7 +110,7 @@ factory discord-setup
 
 Application の作成とトークン発行は [Discord の公式手順](https://docs.discord.com/developers/quick-start/getting-started) に従って Portal で行います。それ以降は ID のコピーや OAuth2 URL Generator、設定ファイルの手編集を必要としません。[Bot の招待フロー](https://docs.discord.com/developers/topics/oauth2#bot-authorization-flow) を使うため、Discord 側のリダイレクト URL、公開ドメイン、受信用 Webhook の設定も不要です。
 
-セットアップ画面は一時的に `127.0.0.1:8787` で待ち受けます。ポートを変える場合は `factory discord-setup --port 8788`、初回 setup では `--discord-port 8788` とし、SSH トンネルも同じ番号にします。`--discord-bot` と `--no-connect` / `--no-discord` / 手動 ID 指定は併用できません。
+セットアップ画面は一時的に `127.0.0.1` で待ち受けます。通常はポート 8787 を使い、使用中なら別のポートで起動します。VPS へは表示された SSH コマンドで接続します。
 
 招待には `bot` / `applications.commands` と、View Channel / Send Messages / Read Message History / Create Public Threads / Send Messages in Threads / Manage Threads を指定します。Manage Threads はロック・アーカイブされた Task スレッドの復帰にも使います。チャンネルごとの上書き設定も含めて権限を確認し、不足したチャンネルは選択できません。Discord で権限を修正して「一覧と権限を更新」を押してください。
 
@@ -118,7 +118,7 @@ Application の作成とトークン発行は [Discord の公式手順](https://
 
 既存 Bot の **Requires OAuth2 Code Grant** が有効、または **Interactions Endpoint URL** が設定されている場合は、画面に修正方法を表示します。Factory 専用 Bot では前者をオフ、後者を空欄にします。利用者本人だけが Bot を招待できるようにする場合は Portal の **Public Bot** をオフにできます。
 
-手動で設定する場合は、Bot を招待し、`secrets.env` に `DISCORD_BOT_TOKEN=...` を保存します。Application / Server / Channel ID を `factory setup --application ... --guild ... --channel ...` または次の設定へ入力します。
+手動で設定する場合は、Bot を招待し、`secrets.env` に `DISCORD_BOT_TOKEN=...` を保存します。Application / Server / Channel ID を `config/factory.yaml` の次の項目へ入力します。
 
 ```yaml
 discord:
@@ -132,7 +132,7 @@ discord:
 
 Guilds / GuildMessages intent を使います。本文の受付は Bot へのメンションに限定し、Message Content privileged intent は要求しません。スラッシュコマンドとボタンは先に受付応答し、長時間の進捗は通常の Bot 投稿で Task スレッドを更新します。
 
-`factory discord-register` でコマンドを再登録できます。setup / serve でも接続情報がそろっていれば登録します。設定済みチャンネルと配下のスレッドで操作し、利用者別のロールは設けません。
+`factory discord-register` でコマンドを再登録できます。`discord-setup` で接続を保存するときと、`serve` で設定済みの Bot を起動するときにも登録します。設定済みチャンネルと配下のスレッドで操作し、利用者別のロールは設けません。
 
 | 操作 | コマンド |
 | --- | --- |
@@ -251,21 +251,15 @@ setup は選択した LLM に、README / CONTRIBUTING / AGENTS、言語・パッ
 # 既存 repo の設定を検出し、現在の設定・設定案・根拠を確認する
 factory configure auto-tsume --ai codex --hint 'テストは python -m pytest -v tests'
 
-# 非対話実行、または確認時に反映を保留した設定案を適用する
-factory configure auto-tsume --apply
-
-# 検出したコマンド更新を事前に許可する場合
-factory configure auto-tsume --yes
-
-# すべての登録 repo を再検出する場合
-factory setup --redetect
+# 保存した設定案を確認して続行する
+factory deps auto-tsume
 ```
 
-新規 repo の設定は、必須検証が確定できた場合に保存します。既存設定への変更は、対話確認・`--apply`・`--yes` のいずれかで反映します。setup の再実行時も、必須検証が空なら再検出の対象になります。質問が残る場合や必須検証が決まらない場合は成功扱いにせず、`--hint` に補足して再検出します。
+新規 repo の設定は、必須検証が確定できた場合に保存します。既存設定への変更は対話で確認してから反映します。setup を再実行すると保留中の作業を続行し、必須検証が未設定の repo は必要に応じて検出します。質問が残る場合や必須検証が決まらない場合は成功扱いにせず、`--hint` に補足して再検出します。
 
 設定案は `data/configure/<alias>.json` に保存し、反映前に元の設定と GitHub の最新の基準ブランチを照合します。検出後に変わっていれば再検出が必要です。同名コマンドの既存 `env` は保持し、確認画面では値を伏せます。`configure --ai` / `--ai-model` は反映時に `author` / `reviewer` も更新します。手動で追加した AI プロファイルや repo の割当は保持します。設計・承認・自動マージ・GitHub 必須チェックは検出対象に含めません。既存の bootstrap・inventory・環境プロファイルを保持し、承認された VM 依存セットアップを別の項目として記録します。
 
-以前の版では `setup --ai-model` による設定の項目順の違いを、内容の変更と誤判定する不具合がありました。「検出時からプロジェクト設定が変更されています」で止まった場合、修正版に更新後、同じ `FACTORY_ROOT` で `factory configure <repo> --apply` を実行すると保存済みの案を利用できます。実際に設定や基準ブランチが変わった場合は引き続き再検出を求めます。
+以前の版では `setup --ai-model` による設定の項目順の違いを、内容の変更と誤判定する不具合がありました。「検出時からプロジェクト設定が変更されています」で止まった場合、修正版に更新後、同じ `FACTORY_ROOT` で `factory deps <repo>` を実行すると保存済みの案を利用できます。実際に設定や基準ブランチが変わった場合は引き続き再検出を求めます。
 
 保存後は `factory doctor --verify` で別の作業 clone にて実際のコマンドを実行します。Python の仮想環境・依存パッケージもそこで使用できるよう、`install` と `test` の実行環境を合わせます。VM の依存性は以下の確認付きセットアップで導入できます。手動管理するランタイムは従来どおり `environment.yaml` / bootstrap に記録できます。失敗した doctor は停止状態を維持するため、修正して成功したら `factory resume` します。起動済みのサービスは AI 設定変更後に再起動してください。
 
@@ -331,27 +325,21 @@ factory deps auto-tsume
 # 要件を追加して設定案を作り直す場合（失敗ログも自動で渡す）
 factory configure auto-tsume
 
-# 非対話で設定の更新と導入を両方許可する
-factory configure auto-tsume --yes --install-deps
-
-# 保存済みの導入案だけを非対話で実行する
-factory deps auto-tsume --yes
-
 # 実際のビルド・テストを確認して再開する
 factory doctor --verify && factory resume
 ```
 
-`setup` にも `--install-deps` を指定できます。`setup` / `configure` の `--yes` は設定保存だけの許可です。未反映の設定案には `configure <repo> --apply` を使い、その後に導入を確認します。既に設定があり未実行の導入案が残っていれば、`setup` の再実行でも導入を確認します。
+設定の反映と依存導入は個別に確認します。未反映・未実行の案は `factory deps <repo>` で続行します。
 
-`configure` と `setup --redetect` は、対象 repo の直近6件の VM 導入・repo install の実行記録、ログ末尾（各最大8 KiB）、前回の案を検出資料に含めます。既存バージョンが保存した失敗記録も利用します。ログが消えていても記録内のエラーは渡し、既知の秘密値を伏せ、別 repo の実行記録は渡しません。これは判断材料であり、新しい導入案への承認には使いません。
+設定の再検出は、対象 repo の直近6件の VM 導入・repo install の実行記録、ログ末尾（各最大8 KiB）、前回の案を検出資料に含めます。既存バージョンが保存した失敗記録も利用します。ログが消えていても記録内のエラーは渡し、既知の秘密値を伏せ、別 repo の実行記録は渡しません。これは判断材料であり、新しい導入案への承認には使いません。
 
-例えば CI の `setup-python` が Python 3.12 を指定していても、VM の apt 配布元に `python3.12` が存在するとは限りません。LLM には失敗した配布方法の原因を見直し、必要なランタイムの版を勝手に下げず、VM と新しい作業 clone で使える導入方法を提案するよう指示します。追加の条件は `--hint` で渡せます。`setup --redetect` は古い VM 導入手順を再実行する前に案を見直し、修正案の反映・実行を保留した場合は古い手順も実行しません。
+例えば CI の `setup-python` が Python 3.12 を指定していても、VM の apt 配布元に `python3.12` が存在するとは限りません。LLM には失敗した配布方法の原因を見直し、必要なランタイムの版を勝手に下げず、VM と新しい作業 clone で使える導入方法を提案するよう指示します。追加の条件は `--hint` で渡せます。`factory configure <repo>` は既存の手順を実行する前に見直します。
 
 `setup` / `configure` / `deps` は共通の復旧処理を使います。導入や導入後の確認に失敗したら、同じ操作内で AI に原因調査・修正を依頼します。`investigation` として実機のコマンド調査が提案された場合は、理由・argv・実行場所を表示し、承認後に Factory ユーザーで実行して実測結果をモデルへ返します。LLM 自体には検出時のコマンド実行権限を与えません。検出器の JSON・スキーマ不正も修復対象にします。
 
-変更後の設定・導入コマンドには新しい承認が必要です。最初の `--yes` / `--install-deps` を、失敗後に生成された案へ流用しません。非対話では案と再開位置を保存して終了し、`factory deps <repo>` で確認から再開します。保存済み設定案だけを明示的に適用する `configure --apply` も利用できます。質問には `configure --hint "回答"` で答えます。旧版の導入失敗が保存されている場合も、同じ失敗案を実行する前に修復へ入れます。
+変更後の設定・導入コマンドには新しい承認が必要です。非対話では案と再開位置を保存して終了し、`factory deps <repo>` で確認から再開します。質問には `configure --hint "回答"` で答えます。旧版の導入失敗が保存されている場合も、同じ失敗案を実行する前に修復へ入れます。
 
-待機・再試行と手順修正を合わせた復旧は最大3回、調査を含む AI 呼び出しは最大8回です。一時要因を待つ明示的な再試行判断を除き、失敗した案を新しい調査結果なしに再実行せず、同じ案を繰り返す回答も上限に数えます。試行数、失敗、調査結果、承認待ち・回答待ち・取消・完了の状態を保持します。上限到達後の再開は履歴を確認して `factory deps <repo> --reset-recovery` を指定します。この指定は導入への承認にはなりません。1回の AI 実行は従来どおり最大600秒、調査は1コマンド最大60秒・1案6件、モデルへ渡す調査結果は合計64 KiBまでです。
+待機・再試行と手順修正を合わせた復旧は最大3回、調査を含む AI 呼び出しは最大8回です。一時要因を待つ明示的な再試行判断を除き、失敗した案を新しい調査結果なしに再実行せず、同じ案を繰り返す回答も上限に数えます。試行数、失敗、調査結果、承認待ち・回答待ち・取消・完了の状態を保持します。上限到達後は履歴を確認し、対話端末で `factory deps <repo>` を再実行して回数のリセットを確認します。設定の変更や導入の実行は別に確認します。1回の AI 実行は従来どおり最大600秒、調査は1コマンド最大60秒・1案6件、モデルへ渡す調査結果は合計64 KiBまでです。
 
 一時的な資源の占有やサービス障害なら、AI は `retry` として理由と待機時間（1〜300秒）を返せます。設定や検証コマンドを変更せず、承認済みの同じ計画だけを待機後に実行します。承認記録がない計画は改めて確認します。待機時刻と試行数を保存し、中断・再開でも待機をやり直したり上限をリセットしたりしません。待機中に計画が変わった場合は停止します。`retry` と設定変更を同じ回答へ混在させることはできません。
 

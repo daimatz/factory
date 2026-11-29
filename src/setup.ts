@@ -23,7 +23,6 @@ import {
 } from './util.js';
 import { states } from './types.js';
 import { configureGitHubApp } from './github-setup.js';
-import { configureDiscord } from './discord-setup.js';
 import { checkAI, selectAI } from './ai-cli.js';
 import { recoverSetup } from './setup-recovery.js';
 
@@ -43,35 +42,15 @@ export async function setup(
     project?: string;
     repos?: string[];
     connect?: boolean;
-    discord?: boolean;
-    application?: string;
-    guild?: string;
-    channel?: string;
     restore?: boolean;
-    githubApp?: boolean;
-    githubPort?: number;
-    discordBot?: boolean;
-    discordPort?: number;
     ai?: string;
     aiModel?: string;
-    redetect?: boolean;
-    hint?: string;
-    yes?: boolean;
-    installDeps?: boolean;
-    resetRecovery?: boolean;
   },
 ): Promise<Config> {
-  if (options.githubApp && options.connect === false)
-    throw new UserError('--github-app と --no-connect は同時に指定できません');
-  if (
-    options.connect === false &&
-    (options.ai || options.aiModel || options.redetect || options.hint || options.installDeps)
-  )
+  if (options.connect === false && (options.ai || options.aiModel))
     throw new UserError('AI の選択・設定検出は --no-connect と同時に指定できません');
-  if (options.discordBot && (options.connect === false || options.discord === false))
-    throw new UserError('--discord-bot は --no-connect / --no-discord と同時に指定できません');
-  if (options.discordBot && (options.application || options.guild || options.channel))
-    throw new UserError('--discord-bot では ID の指定は不要です。画面で接続先を選択してください');
+  if (options.connect === false && options.restore)
+    throw new UserError('登録済み repo を再取得するには --restore だけを指定してください');
   await mkdir(root, { recursive: true });
   await Config.loadSecrets(root);
   let config: Config;
@@ -82,15 +61,15 @@ export async function setup(
     if (!options.project) throw new UserError('--project を指定してください');
     config = new Config(
       root,
-      projectSchema.parse({ version: 1, project: { name: options.project } }),
+      projectSchema.parse({
+        version: 1,
+        project: { name: options.project },
+        discord: { enabled: false },
+      }),
     );
   }
   if (options.project && config.value.project.name !== options.project)
     throw new UserError('この VM には別プロジェクトが登録済みです');
-  if (options.discord === false) config.value.discord.enabled = false;
-  if (options.application) config.value.discord.application_id = options.application;
-  if (options.guild) config.value.discord.guild_id = options.guild;
-  if (options.channel) config.value.discord.channel_id = options.channel;
   const added = new Set<string>();
   for (const input of options.repos ?? []) {
     const name = repoName(input);
@@ -109,7 +88,11 @@ export async function setup(
     config.value.repositories.push(repo);
     added.add(name);
   }
-  if (options.connect !== false) await selectAI(config, options, fresh);
+  if (
+    options.connect !== false &&
+    (config.value.repositories.length || options.ai || options.aiModel)
+  )
+    await selectAI(config, options, fresh);
   await config.initializeDirs();
   await config.save();
   await atomicWrite(
@@ -121,7 +104,19 @@ export async function setup(
       path.join(root, '.gitignore'),
       'secrets.env\nsecrets/\ndata/\nrepositories/\nworkspaces/\n',
     );
-  if (options.githubApp) await configureGitHubApp(config, options.githubPort);
+  if (
+    options.connect !== false &&
+    config.value.repositories.length &&
+    !process.env[config.value.github.token_env] &&
+    (await readOptional(path.resolve(root, 'config', config.value.github.credentials_file))) ===
+      undefined
+  ) {
+    if (options.restore)
+      throw new UserError(
+        '保存していた GitHub の認証情報を戻してから factory setup --restore を実行してください',
+      );
+    await configureGitHubApp(config);
+  }
   const github = new GitHub(config),
     git = new Git(config, github);
   const detectionTargets: { repo: Repository; fresh: boolean }[] = [];
@@ -145,7 +140,7 @@ export async function setup(
       if (options.connect !== false) detectionTargets.push({ repo, fresh: true });
     } else if (
       options.connect !== false &&
-      (options.redetect || !(await config.repoConfig(repo)).verification.required_commands.length)
+      !(await config.repoConfig(repo)).verification.required_commands.length
     ) {
       detectionTargets.push({ repo, fresh: false });
     }
@@ -210,21 +205,16 @@ export async function setup(
       const target = detectionTargets.find((t) => t.repo.alias === repo.alias);
       if (
         !(await recoverSetup(config, repo, {
-          detect: !!target,
-          profile: config.value.ai.profiles.author!,
-          hint: options.hint,
-          configYes: options.yes || target?.fresh,
-          installYes: options.installDeps,
-          resetRecovery: options.resetRecovery,
+          detect: target ? 'if-needed' : undefined,
+          configYes: target?.fresh,
           git,
           skipCompleted: !target,
         }))
       )
         dependenciesReady = false;
     }
-  // Re-detection must be able to replace a failed approved plan before it is replayed.
-  // If the replacement was declined, do not fall back to executing the old plan.
-  if (!options.restore && dependenciesReady) {
+  // A pending proposal must be resolved before replaying the build definition.
+  if (!options.restore && dependenciesReady && (options.connect !== false || fresh)) {
     const environmentStore = new Store(path.join(config.dataDir, 'factory.sqlite'));
     try {
       await applyEnvironment(config, environmentStore);
@@ -232,7 +222,6 @@ export async function setup(
       environmentStore.close();
     }
   }
-  if (options.discordBot) await configureDiscord(config, options.discordPort);
   return config;
 }
 export async function doctor(

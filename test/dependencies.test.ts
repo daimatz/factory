@@ -5,7 +5,11 @@ import path from 'node:path';
 import { parse } from 'yaml';
 import { fixture, LocalGit, FakeGitHub } from './helpers.js';
 import { fakeCLIs } from './ai-cli-helper.js';
-import { proposeConfiguration, reviewConfiguration } from '../src/configure.js';
+import {
+  configureRepository,
+  proposeConfiguration,
+  reviewConfiguration,
+} from '../src/configure.js';
 import {
   dependencyContext,
   dependencyPlanFile,
@@ -15,9 +19,8 @@ import {
 import { applyEnvironment, environmentStatus } from '../src/environment.js';
 import { type Dependency } from '../src/provision.js';
 import { run } from '../src/process.js';
-import { setup } from '../src/setup.js';
+import { recoverSetup } from '../src/setup-recovery.js';
 import { Git } from '../src/git.js';
-import { GitHub } from '../src/github.js';
 
 const node = (script: string) => [process.execPath, '-e', script];
 const write = (file: string, value = 'ok') =>
@@ -211,11 +214,6 @@ test('失敗した apt 導入のログを再検出に渡し、修正案の再承
       repository,
     );
   });
-  t.mock.method(GitHub.prototype, 'repo', async () => ({
-    default_branch: 'main',
-    has_issues: true,
-  }));
-  t.mock.method(GitHub.prototype, 'ensureLabel', async () => {});
   const fixed = dependency(f.root, 'managed-runtime');
   await cli.response({
     summary: 'apt で取得できなかったため別の導入方法へ修正',
@@ -234,8 +232,9 @@ test('失敗した apt 導入のログを再検出に渡し、修正案の再承
     notes: [],
     questions: [],
   });
-  // Noninteractive --yes approves only config. Re-detection must not replay the failed env first.
-  await setup(f.root, { discord: false, redetect: true, yes: true });
+  await configureRepository(f.config, 'web', {
+    confirm: async ({ kind }) => kind === 'configuration',
+  });
   const prompt = (await cli.request()).prompt;
   assert.ok(prompt.includes('previous_setup'));
   assert.ok(prompt.includes('E: パッケージ python3.12 が見つかりません'));
@@ -249,7 +248,7 @@ test('失敗した apt 導入のログを再検出に渡し、修正案の再承
     [bad],
   );
   await cli.behavior('fail'); // The already saved correction is now explicitly approved.
-  await setup(f.root, { discord: false, installDeps: true });
+  await recoverSetup(f.config, repo, { git: f.git, confirm: async () => true });
   await access(path.join(f.root, fixed.name));
   assert.equal(await readFile(attempts, 'utf8'), 'x');
   assert.deepEqual(

@@ -82,7 +82,7 @@ export class Service {
         throw new UserError('送信 ID が別のモデル変更に使われています', 409);
       return { ...previous.body.result, duplicate: true };
     }
-    // Use the same lock as configure --apply so two managed writers cannot overwrite each other.
+    // Use the same lock as configuration approval so two writers cannot overwrite each other.
     const unlock = await lock(path.join(this.config.dataDir, 'configure.lock'));
     try {
       const latest = await Config.load(this.config.root, false);

@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { Config } from './config.js';
 import { githubAppJwt, GitHubError } from './github.js';
 import { lock } from './process.js';
+import { startBrowserSetup } from './server-options.js';
 import { atomicWrite, readOptional, UserError } from './util.js';
 
 const permissions = {
@@ -51,11 +52,11 @@ export async function startGitHubAppSetup(config: Config, options: Options = {})
     throw new UserError('GitHub App の自動セットアップは GitHub.com に対応しています');
   if (process.env[config.value.github.token_env])
     throw new UserError(
-      `${config.value.github.token_env} を環境変数・secrets.env から外して再実行してください。既存トークンを使う場合は --github-app を省略してください`,
+      `GitHub App を作成するには ${config.value.github.token_env} を環境変数・secrets.env から外してください`,
     );
   const repos = config.value.repositories.map((r) => r.github);
   const owner = repos[0]?.split('/')[0];
-  if (!owner) throw new UserError('--github-app には --repo owner/repo を指定してください');
+  if (!owner) throw new UserError('GitHub App に接続する repo を登録してください');
   if (repos.some((repo) => repo.split('/')[0]!.toLowerCase() !== owner.toLowerCase()))
     throw new UserError(
       '専用 GitHub App の対象 repo は同じ個人アカウントまたは Organization にそろえてください',
@@ -358,14 +359,13 @@ check();`),
   }
 }
 
-export async function configureGitHubApp(config: Config, port = 8787) {
-  if (!Number.isInteger(port) || port < 1 || port > 65535)
-    throw new UserError('--github-port は 1〜65535 の整数で指定してください');
-  const session = await startGitHubAppSetup(config, { port });
+export async function configureGitHubApp(config: Config) {
+  const session = await startBrowserSetup((port) => startGitHubAppSetup(config, { port }));
   if (!session) {
     process.stdout.write('既存の GitHub App 接続設定を使います。\n');
     return;
   }
+  const port = new URL(session.url).port;
   process.stdout.write(
     `GitHub App の設定を待っています。次の URL をブラウザーで開いてください:\n${session.url}\nVPS の場合は手元の端末で SSH トンネルを開きます:\nssh -N -L ${port}:127.0.0.1:${port} USER@VPS\n`,
   );

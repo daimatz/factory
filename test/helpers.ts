@@ -277,7 +277,6 @@ export async function fixture() {
     project: 'example',
     repos: ['acme/web'],
     connect: false,
-    discord: false,
   });
   const rc = await config.repoConfig(config.value.repositories[0]!);
   rc.commands.test = {

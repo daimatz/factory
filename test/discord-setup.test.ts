@@ -7,7 +7,6 @@ import { Config } from '../src/config.js';
 import { startDiscordSetup } from '../src/discord-setup.js';
 import { DiscordSetupClient, discordSetupPermissions } from '../src/discord-setup-client.js';
 import { atomicWrite, readOptional } from '../src/util.js';
-import { setup } from '../src/setup.js';
 import { discordSetupFixture, testBotToken } from './discord-setup-helper.js';
 
 test('Bot の照合・招待・選択・権限確認から設定保存とコマンド登録まで進む', async (t) => {
@@ -188,9 +187,6 @@ test('並行起動を拒否し、中断後の再起動とページング、非�
     name: 'guild' + i,
   }));
   assert.equal((await new DiscordSetupClient(f.rest).guilds()).length, 201);
-  await assert.rejects(setup(f.root, { discordBot: true, connect: false }), /同時に指定できません/);
-  await assert.rejects(setup(f.root, { discordBot: true, discord: false }), /同時に指定できません/);
-  await assert.rejects(setup(f.root, { discordBot: true, channel: '123' }), /ID の指定は不要/);
 });
 
 test('設定ファイルの保存に失敗した場合は既存トークンを復元し、再試行で更新する', async (t) => {

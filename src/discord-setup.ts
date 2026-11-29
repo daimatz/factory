@@ -7,6 +7,7 @@ import { Config } from './config.js';
 import { DiscordSetupClient } from './discord-setup-client.js';
 import { discordSetupPage, discordSetupScript } from './discord-setup-page.js';
 import { lock } from './process.js';
+import { startBrowserSetup } from './server-options.js';
 import { atomicWrite, readOptional, UserError } from './util.js';
 
 type Options = {
@@ -210,10 +211,9 @@ export async function startDiscordSetup(config: Config, options: Options = {}) {
   }
 }
 
-export async function configureDiscord(config: Config, port = 8787) {
-  if (!Number.isInteger(port) || port < 1 || port > 65535)
-    throw new UserError('--discord-port / --port は 1〜65535 の整数で指定してください');
-  const session = await startDiscordSetup(config, { port });
+export async function configureDiscord(config: Config) {
+  const session = await startBrowserSetup((port) => startDiscordSetup(config, { port }));
+  const port = new URL(session.url).port;
   process.stdout.write(
     `Discord の設定を待っています。次の URL をブラウザーで開いてください:\n${session.url}\nVPS の場合は手元の端末で SSH トンネルを開きます:\nssh -N -L ${port}:127.0.0.1:${port} USER@VPS\n`,
   );

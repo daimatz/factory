@@ -27,24 +27,22 @@ import {
 import { hash, redact, UserError } from './util.js';
 
 type Confirmation = {
-  kind: 'configuration' | 'investigation' | 'installation';
+  kind: 'configuration' | 'investigation' | 'installation' | 'restart';
   repair: boolean;
   text: string;
 };
 export type SetupRecoveryOptions = {
-  detect?: boolean;
+  detect?: boolean | 'if-needed';
   profile?: AIProfile;
   aiHash?: string;
   hint?: string;
   configYes?: boolean;
   installYes?: boolean;
-  resetRecovery?: boolean;
   git?: Git;
   runner?: DetectionRunner;
   signal?: AbortSignal;
   confirm?: (request: Confirmation) => Promise<boolean>;
   skipCompleted?: boolean;
-  applied?: boolean;
   required?: boolean;
 };
 type Observation = { argv: string[]; cwd: string; code: number; stdout: string; stderr: string };
@@ -75,28 +73,48 @@ export async function recoverSetup(
     return await withRecoverySignal(async (signal) => {
       const key = 'setup.recovery:' + repo.alias;
       const old = store.get<Session | undefined>(key, undefined);
+      const ask = async (kind: Confirmation['kind'], text: string, repair: boolean) => {
+        if (signal.aborted) throw new RecoveryFailure('処理は停止されました', 'cancelled');
+        if (options.confirm) return options.confirm({ kind, repair, text });
+        if (!process.stdin.isTTY) return false;
+        const prompt = createInterface({ input: process.stdin, output: process.stdout });
+        try {
+          return /^y(es)?$/i.test((await prompt.question(text + ' [y/N] ', { signal })).trim());
+        } finally {
+          prompt.close();
+        }
+      };
+      const restartMessage = `復旧上限に達しました。原因を確認したら factory deps ${repo.alias} を対話端末で再実行してください。`;
+      const restart = old?.state === 'exhausted';
+      if (restart) {
+        process.stdout.write(
+          `${repo.alias}: 復旧 ${old.repairs}/${repairLimit}、AI ${old.calls}/${callLimit}\n`,
+        );
+        if (old.error) process.stdout.write(old.error + '\n');
+        if (!(await ask('restart', '復旧回数をリセットして続行しますか?', true)))
+          throw new UserError(restartMessage);
+      }
+      const detect =
+        options.detect === true ||
+        (options.detect === 'if-needed' && (!old || old.state === 'completed'));
       const session: Session =
-        !old || old.state === 'completed' || options.resetRecovery
+        !old || old.state === 'completed' || restart
           ? {
               state: 'running',
-              mode: options.detect ? 'detect' : 'install',
+              mode: detect || (restart && old.mode !== 'install') ? 'detect' : 'install',
               repairs: 0,
               calls: 0,
-              observations: [],
-              failedPlans: [],
+              observations: restart ? old.observations : [],
+              failedPlans: restart ? old.failedPlans.slice(-repairLimit) : [],
+              ...(restart ? { error: old.error, selection: old.selection } : {}),
             }
           : old;
-      if (options.detect) {
+      if (detect) {
         session.mode = 'detect';
         delete session.pending;
         delete session.retry;
       }
-      if (options.applied) {
-        session.mode = 'install';
-        delete session.pending;
-        delete session.retry;
-      }
-      if (!session.selection || options.detect || options.applied)
+      if (!session.selection || detect)
         session.selection = {
           ai: structuredClone(config.value.ai),
           aiHash: options.aiHash ?? config.aiHash(),
@@ -104,7 +122,14 @@ export async function recoverSetup(
         };
       else config.value.ai = structuredClone(session.selection.ai);
       let previousFailure = false;
-      if (!old && !options.detect && !options.applied) {
+      if (!old && options.detect !== true) {
+        const proposal = await savedProposal(config, repo);
+        if (proposal) {
+          session.mode = 'proposal';
+          session.pending = hash(proposal);
+        }
+      }
+      if (!old && session.mode === 'install') {
         const plan = await readDependencyPlan(config, repo);
         const last = store.dependencyRuns(repo.alias, repo.github)[0];
         const rc = await config.repoConfig(repo);
@@ -139,21 +164,13 @@ export async function recoverSetup(
         );
       };
       const git = options.git ?? new Git(config, new GitHub(config));
-      let initial = !previousFailure;
-      const initialInstallYes =
-        options.installYes && (options.detect || options.applied || session.mode === 'install');
+      let initial = !previousFailure && !restart;
+      const initialInstallYes = options.installYes && (detect || session.mode === 'install');
       const confirm = async (kind: Confirmation['kind'], text: string, yes = false) => {
         if (signal.aborted) throw new RecoveryFailure('処理は停止されました', 'cancelled');
         save('awaiting_approval');
         if (yes && initial) return true;
-        if (options.confirm) return options.confirm({ kind, repair: session.repairs > 0, text });
-        if (!process.stdin.isTTY) return false;
-        const prompt = createInterface({ input: process.stdin, output: process.stdout });
-        try {
-          return /^y(es)?$/i.test((await prompt.question(text + ' [y/N] ', { signal })).trim());
-        } finally {
-          prompt.close();
-        }
+        return ask(kind, text, session.repairs > 0);
       };
       const pending = () => {
         process.stdout.write(`確認待ちの状態を保存しました。続行: factory deps ${repo.alias}\n`);
@@ -163,10 +180,6 @@ export async function recoverSetup(
         for (;;) {
           try {
             if (signal.aborted) throw new RecoveryFailure('処理は停止されました', 'cancelled');
-            if (session.state === 'exhausted')
-              throw new UserError(
-                `復旧上限に達しています。履歴を確認し、factory deps ${repo.alias} --reset-recovery で新しい試行を開始してください`,
-              );
             if (session.mode === 'detect') {
               if ((await Config.load(config.root, false)).aiHash() !== session.selection.aiHash)
                 throw new UserError(
@@ -370,7 +383,7 @@ export async function recoverSetup(
               if (session.state !== 'exhausted')
                 save(decision === 'exhausted' ? 'exhausted' : 'waiting_input');
               throw new UserError(
-                `${session.error}\n${session.state === 'exhausted' ? `復旧上限に達しました。履歴と原因を確認後、factory deps ${repo.alias} --reset-recovery で新しい試行を開始できます。` : `条件を解消したら factory deps ${repo.alias} で続行できます。`}`,
+                `${session.error}\n${session.state === 'exhausted' ? restartMessage : `条件を解消したら factory deps ${repo.alias} で続行できます。`}`,
               );
             }
             session.repairs++;

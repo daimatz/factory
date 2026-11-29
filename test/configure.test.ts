@@ -11,6 +11,7 @@ import { selectAI } from '../src/ai-cli.js';
 import {
   repositorySnapshot,
   proposeConfiguration,
+  configureRepository,
   applyConfiguration,
   reviewConfiguration,
   detectedConfig,
@@ -18,6 +19,7 @@ import {
 } from '../src/configure.js';
 import { fixture, LocalGit, FakeGitHub } from './helpers.js';
 import { fakeCLIs } from './ai-cli-helper.js';
+import { recoverSetup } from '../src/setup-recovery.js';
 
 const pythonResult = () => ({
   summary: 'README と CI に従って pytest を実行します',
@@ -84,7 +86,17 @@ test('Python の README・CI・言語設定を LLM に渡し、根拠付きの�
   assert.ok(!request.cwd.startsWith(f.root));
   await assert.rejects(access(request.cwd));
   assert.equal(await reviewConfiguration(f.config, repo, proposal, false, f.git), false);
-  await applyConfiguration(f.config, repo, f.git);
+  assert.equal(
+    await recoverSetup(f.config, repo, {
+      git: f.git,
+      required: true,
+      confirm: async ({ kind }) => {
+        assert.equal(kind, 'configuration');
+        return true;
+      },
+    }),
+    true,
+  );
   const saved = await f.config.repoConfig(repo);
   assert.deepEqual(saved.commands.test?.argv, ['python', '-m', 'pytest', '-v', 'tests']);
   assert.deepEqual(saved.commands.test?.env, previous.commands.test!.env);
@@ -269,12 +281,17 @@ test('setup は CLI を選んで新規 repo を検出し、既存設定は保持
   t.mock.method(GitHub.prototype, 'ensureLabel', async () => {});
   await cli.response(pythonResult());
   const root = path.join(f.dir, 'new-factory');
+  await mkdir(root);
+  await writeFile(path.join(root, 'secrets.env'), 'GITHUB_TOKEN=test-existing-token\n');
+  const oldToken = process.env.GITHUB_TOKEN;
+  t.after(() => {
+    if (oldToken === undefined) delete process.env.GITHUB_TOKEN;
+  });
   const config = await setup(root, {
     project: 'new',
     repos: ['acme/web'],
     ai: 'opencode',
     aiModel: 'opencode-go/minimax-m3.1-flash',
-    discord: false,
   });
   assert.equal(config.value.ai.profiles.author?.adapter, 'opencode');
   assert.equal(config.value.ai.profiles.author?.model, 'opencode-go/minimax-m3.1-flash');
@@ -289,7 +306,7 @@ test('setup は CLI を選んで新規 repo を検出し、既存設定は保持
     pythonResult().commands[0]!.argv,
   );
   await cli.behavior('fail');
-  await setup(root, { discord: false }); // Complete existing settings do not invoke the LLM.
+  await setup(root, {}); // Complete existing settings do not invoke the LLM.
   await cli.behavior('');
   const redetected = pythonResult();
   redetected.commands[0]!.argv = ['python', '-m', 'pytest', '-q', 'tests'];
@@ -315,14 +332,16 @@ test('setup は CLI を選んで新規 repo を検出し、既存設定は保持
       },
     ],
   });
-  await setup(root, { discord: false, redetect: true, yes: true });
+  await configureRepository(config, 'web', {
+    confirm: async ({ kind }) => kind === 'configuration',
+  });
   assert.deepEqual(
     (await config.repoConfig(config.repository('web'))).commands.test?.argv,
     redetected.commands[0]!.argv,
   );
-  await assert.rejects(access(marker)); // --yes does not authorize host installation.
+  await assert.rejects(access(marker)); // Config approval does not authorize host installation.
   await cli.behavior('fail');
-  await setup(root, { discord: false, installDeps: true }); // Retry the saved plan, no LLM call.
+  await recoverSetup(config, config.repository('web'), { confirm: async () => true });
   assert.equal(await readFile(marker, 'utf8'), 'ready');
 });
 

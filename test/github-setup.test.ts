@@ -166,14 +166,14 @@ test('登録 API のエラーで秘密値を表示せず、同じコードの再
   await assert.rejects(access(path.join(f.root, 'secrets/github.json')));
 });
 
-test('トークン優先・複数 owner・no-connect の誤設定を外部変更前に拒否する', async (t) => {
+test('既存トークン・複数 owner・接続なしの復元を外部変更前に拒否する', async (t) => {
   const f = await setupFixture();
   t.after(f.close);
   process.env.FACTORY_GITHUB_SETUP_TEST_TOKEN = 'existing-token';
   try {
     await assert.rejects(
       startGitHubAppSetup(f.config, { port: 0, fetcher: f.fetcher }),
-      /--github-app を省略/,
+      /環境変数・secrets.env から外して/,
     );
   } finally {
     delete process.env.FACTORY_GITHUB_SETUP_TEST_TOKEN;
@@ -183,10 +183,7 @@ test('トークン優先・複数 owner・no-connect の誤設定を外部変更
     startGitHubAppSetup(f.config, { port: 0, fetcher: f.fetcher }),
     /同じ個人アカウント/,
   );
-  await assert.rejects(
-    setup(f.root, { project: 'example', githubApp: true, connect: false }),
-    /同時に指定/,
-  );
+  await assert.rejects(setup(f.root, { restore: true, connect: false }), /登録済み repo を再取得/);
   assert.equal(f.calls.length, 0);
 });
 

@@ -107,7 +107,7 @@ test('未対応オプションの失敗 → 実機 help 調査 → 修正案 →
   assert.equal(f.store.get('paused', false), true);
 });
 
-test('修正案を保留すると保存し、別の CLI 呼び出しで再検出せず再承認から続行する', async (t) => {
+test('修正案を保留し、setup の再実行でも再検出せず確認から続行する', async (t) => {
   const f = await fixture();
   t.after(f.close);
   const s = await scenario(f);
@@ -134,6 +134,7 @@ test('修正案を保留すると保存し、別の CLI 呼び出しで再検出
   assert.equal(pending.repairs, 1);
   assert.equal(
     await recoverSetup(f.config, s.repo, {
+      detect: 'if-needed',
       git: f.git,
       runner: async () => {
         throw new Error('must not regenerate');
@@ -172,6 +173,20 @@ test('同一の失敗案を新しい証拠なしに再実行せず、上限と�
     /復旧上限/,
   );
   assert.equal(calls, 3);
+  const approvals: string[] = [];
+  assert.equal(
+    await recoverSetup(f.config, s.repo, {
+      git: f.git,
+      runner: async () => answer(s.proposal()),
+      confirm: async ({ kind }) => {
+        approvals.push(kind);
+        return true;
+      },
+    }),
+    true,
+  );
+  assert.deepEqual(approvals, ['restart', 'configuration', 'installation']);
+  assert.equal(await readFile(s.attempts, 'utf8'), 'x');
 });
 
 test('旧版に保存された同じ依存案の失敗から、失敗コマンドを再実行せず修復を開始する', async (t) => {

@@ -12,6 +12,7 @@ import { lock } from './process.js';
 import { atomicWrite, hash, inside, readOptional, redact, UserError } from './util.js';
 import { dependencySchema, hostContext, validateDependencies } from './provision.js';
 import { RecoveryFailure } from './recovery.js';
+import type { SetupRecoveryOptions } from './setup-recovery.js';
 import {
   dependencyPlanFile,
   dependencyContext,
@@ -446,28 +447,11 @@ export async function configureRepository(
     ai?: string;
     aiModel?: string;
     hint?: string;
-    apply?: boolean;
-    yes?: boolean;
-    installDeps?: boolean;
-    resetRecovery?: boolean;
+    confirm?: SetupRecoveryOptions['confirm'];
   },
 ) {
   const repo = config.repository(ref);
   const git = new Git(config, new GitHub(config));
-  if (options.apply) {
-    if (options.ai || options.aiModel || options.hint)
-      throw new UserError(
-        '--apply は保存済みの設定案を反映します。再検出オプションとは併用できません',
-      );
-    await applyConfiguration(config, repo, git);
-    const { recoverSetup } = await import('./setup-recovery.js');
-    return recoverSetup(config, repo, {
-      applied: true,
-      installYes: options.installDeps,
-      resetRecovery: options.resetRecovery,
-      git,
-    });
-  }
   const aiHash = config.aiHash();
   const profile = await selectAI(config, options);
   const { recoverSetup } = await import('./setup-recovery.js');
@@ -476,9 +460,7 @@ export async function configureRepository(
     profile,
     hint: options.hint,
     aiHash,
-    configYes: options.yes,
-    installYes: options.installDeps,
-    resetRecovery: options.resetRecovery,
+    confirm: options.confirm,
     git,
   });
 }
@@ -509,7 +491,6 @@ export async function reviewConfiguration(
     }
   }
   if (apply) await applyConfiguration(config, repo, git, hash(proposal));
-  else
-    process.stdout.write(`設定案を保存しました。反映: factory configure ${repo.alias} --apply\n`);
+  else process.stdout.write(`設定案を保存しました。反映: factory deps ${repo.alias}\n`);
   return apply;
 }

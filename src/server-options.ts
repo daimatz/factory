@@ -24,3 +24,12 @@ export function serverOptions(config: Config, listen?: string, publicUrl?: strin
   config.value.server.listen = address;
   return { host: match[1]!.replace(/^\[|\]$/g, ''), port: Number(match[2]) };
 }
+
+export async function startBrowserSetup<T>(start: (port: number) => Promise<T>): Promise<T> {
+  try {
+    return await start(8787);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw error;
+    return start(0);
+  }
+}

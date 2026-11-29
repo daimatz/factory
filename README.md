@@ -32,9 +32,9 @@ factory --help
 
 ## セットアップと起動
 
-GitHub 接続は `--github-app` で自動設定できます。利用者の個人アカウント、または対象 repo を所有する Organization に、専用の非公開 GitHub App を作成します。人間が GitHub の画面で行うのは、**App の作成確定と、対象 repo の選択・インストール**です。権限設定、秘密鍵の発行・保存、App ID / Installation ID の取得は Factory が行います。
+`factory setup` は GitHub 認証が未設定なら接続画面を開きます。利用者の個人アカウント、または対象 repo を所有する Organization に、専用の非公開 GitHub App を作成します。人間が GitHub の画面で行うのは、**App の作成確定と、対象 repo の選択・インストール**です。権限設定、秘密鍵の発行・保存、App ID / Installation ID の取得は Factory が行います。
 
-Discord 接続は `--discord-bot` で設定できます。画面の案内に沿って **専用 Application の作成・Bot トークンの貼り付け、サーバーへの招待承認、使うチャンネルの選択**を行います。招待 URL、接続先 ID の取得、権限確認、トークンと設定の保存、`/factory` の登録は Factory が行います。
+Discord を使う場合は `factory discord-setup` を実行します。画面の案内に沿って **専用 Application の作成・Bot トークンの貼り付け、サーバーへの招待承認、使うチャンネルの選択**を行います。招待 URL、接続先 ID の取得、権限確認、トークンと設定の保存、`/factory` の登録は Factory が行います。
 
 VPS の場合は、手元の端末からセットアップ画面への SSH トンネルを開きます。公開ドメインや Webhook の設定は不要です。
 
@@ -46,9 +46,10 @@ ssh -L 8787:127.0.0.1:8787 USER@VPS
 
 ```sh
 export FACTORY_ROOT="$HOME/factory-data"
-factory setup --project example \
-  --repo example/web --repo example/api \
-  --ai codex --github-app --discord-bot
+factory setup --project example --repo example/web --repo example/api
+
+# Discord を使う場合
+factory discord-setup
 
 # 検出結果を実際に検証し、成功したら再開・起動する
 factory doctor --verify && factory resume && factory serve
@@ -58,9 +59,9 @@ factory doctor --verify && factory resume && factory serve
 
 LLM は VM の OS・CPU・利用可能なコマンド名も参考に、必要なランタイムやシステムパッケージの確認・導入手順を提案します。**表示した手順の実行を承認すると**、不足する VM の依存性を導入し、専用の作業 clone で repo の `install` を実行します。管理者権限が必要な手順は明示し、必要に応じて sudo がパスワードを求めます。導入後の確認に失敗したら後続の導入を止め、原因調査と修正へ戻ります。
 
-保留した導入や失敗後の復旧は `factory deps <repo>` で再開できます。確認待ちの案があれば引き継ぎます。`setup` / `configure` の `--yes` は設定保存だけの許可で、導入も事前に許可する非対話実行では `--install-deps` を併用します。承認済みの VM 導入手順は環境定義に保存し、再構築時の `factory env apply` で使います。
+保留した導入や失敗後の復旧は `factory deps <repo>` で再開できます。保存した案を引き継ぎ、設定の反映や依存導入に必要な確認を表示します。承認済みの VM 導入手順は環境定義に保存し、再構築時の `factory env apply` で使います。
 
-導入に失敗すると、その操作内でログを LLM に渡して原因を調査し、修正案を提示します。実機の help や版を確認する必要があれば調査コマンドを表示します。調査と変更後の導入コマンドは承認後に実行します。保留・中断後は `factory deps <repo>` で確認待ちから続行できます。一時的な外部要因なら、AI の判断で待機し、変更のない承認済み手順を再試行します。待機・再試行と手順修正を合わせた復旧は最大3回、調査を含む AI 呼び出しは最大8回です。上限は再起動でも保持し、履歴を確認して新たに試す場合だけ `--reset-recovery` を指定します。
+導入に失敗すると、その操作内でログを LLM に渡して原因を調査し、修正案を提示します。実機の help や版を確認する必要があれば調査コマンドを表示します。調査と変更後の導入コマンドは承認後に実行します。保留・中断後は `factory deps <repo>` で確認待ちから続行できます。一時的な外部要因なら、AI の判断で待機し、変更のない承認済み手順を再試行します。待機・再試行と手順修正を合わせた復旧は最大3回、調査を含む AI 呼び出しは最大8回です。上限に達したら、原因を確認したうえで対話端末から `factory deps <repo>` を再実行し、再試行の確認に答えます。
 
 OpenCode の対話画面で選んだモデルは Factory に引き継がれません。OpenCode Go の MiniMax M3.1 Flash を使う場合は `--ai opencode --ai-model opencode-go/minimax-m3.1-flash` を指定します。別モデルの ID は `opencode models` で確認できます。[OpenCode のモデル設定とエラーの確認](docs/configuration.md#ai) を参照してください。
 
@@ -72,19 +73,15 @@ factory configure auto-tsume --ai codex \
 factory doctor --verify && factory resume
 ```
 
-現在の設定と検出案・根拠を表示してから反映を確認します。非対話実行では設定案を保存し、`factory configure auto-tsume --apply` で反映します。初めから更新を許可する場合は `--yes` を付けられます。`configure --ai` は反映時に作成用・レビュー用の標準 AI も変更します。起動済みの Factory は AI 設定変更後に再起動してください。
+現在の設定と検出案・根拠を表示してから反映を確認します。非対話実行で生成した案は `factory deps auto-tsume` で確認します。`configure --ai` は反映時に作成用・レビュー用の標準 AI も変更します。起動済みの Factory は AI 設定変更後に再起動してください。
 
-setup が表示する URL を手元のブラウザーで開きます。GitHub で App を作成すると、そのままインストール画面に進みます。対象 repo をすべて選んでインストールすると、Factory が接続を確認し、clone・ラベル作成・ビルドやテストの設定へ進みます。続けて Discord 用の URL が表示されるので、その URL を開いて設定します。両方の画面は順番に同じポートを使います。
+setup が表示する URL を手元のブラウザーで開きます。GitHub で App を作成すると、そのままインストール画面に進みます。対象 repo をすべて選んでインストールすると、Factory が接続を確認し、clone・ラベル作成・ビルドやテストの設定へ進みます。続いて `factory discord-setup` を実行すると Discord 用の URL が表示されます。
 
-GitHub の App 情報が保存済みなら、途中で中断しても同じコマンドで再開できます。GitHub だけ先に設定する場合は `--discord-bot` を省略します。**既存の Factory に Discord を追加する場合**は、同じ `FACTORY_ROOT` で次を実行します。GitHub のセットアップはやり直しません。
-
-```sh
-factory discord-setup
-```
+GitHub の App 情報が保存済みなら、途中で中断しても同じコマンドで再開できます。セットアップ画面は通常ポート 8787 を使います。使用中なら、コマンドが表示するポートで SSH トンネルを開きます。
 
 保存後は `factory serve` を起動し、起動済みならサービスを再起動してください。詳しい画面操作や手動設定は [Discord 接続](docs/configuration.md#discord) を参照してください。
 
-既存の GitHub App や PAT を手動設定する場合は `--github-app` を省略します。[GitHub 接続の詳細と再開方法](docs/configuration.md#github) を参照してください。
+既存の GitHub App や PAT が設定済みなら、その認証情報を使います。[GitHub 接続の詳細と再開方法](docs/configuration.md#github) を参照してください。
 
 `http://localhost:8080` に Web UI が起動し、Discord Bot が Gateway に接続します。リモート VM には `ssh -L 8080:127.0.0.1:8080 factory@your-vm` で接続できます。Web UI にログイン・利用者別の権限管理はありません。依頼・承認を行える人と対象 repo のコードは信頼できることを前提に、公開範囲を VM のネットワーク設定で管理してください。AI と検証コマンドはサービスユーザー権限で動きます。
 
@@ -92,9 +89,9 @@ Web からの repo 設定変更は既定で無効です。有効にする場合�
 
 待受先を変える場合は `factory serve --listen 0.0.0.0:8080 --public-url https://factory.example.com` のように通知リンクの URL も指定できます。
 
-接続情報なしで設定と UI を確認するには、`factory setup --project demo --no-connect --no-discord` と `factory serve` を実行します。外部サービスを使う処理には接続情報が必要です。
+接続情報なしで設定と UI を確認するには、`factory setup --project demo --no-connect` と `factory serve` を実行します。外部サービスを使う処理には接続情報が必要です。
 
-setup は再実行できます。必須検証が設定済みの repo は保持し、未設定の repo は設定案を提示します。`setup --redetect` で設定済み repo も再検出できます。更新するのは実行コマンドと必須検証で、マージ・承認方針は保持します。VM の環境定義には、別途実行を承認した依存セットアップだけを追加・更新します。`--root /path` または `FACTORY_ROOT` でデータ保存先を変更できます。
+setup は再実行できます。必須検証が設定済みの repo は保持し、未設定の repo は設定案を提示します。設定済みの repo は `factory configure <repo>` で再検出できます。更新するのは実行コマンドと必須検証で、マージ・承認方針は保持します。VM の環境定義には、別途実行を承認した依存セットアップだけを追加・更新します。`--root /path` または `FACTORY_ROOT` でデータ保存先を変更できます。
 
 ## 依頼からマージまで
 
