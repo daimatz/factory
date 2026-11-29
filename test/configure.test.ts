@@ -69,7 +69,7 @@ test('Python の README・CI・言語設定を LLM に渡し、根拠付きの�
   previous.merge.auto.enabled = true;
   await f.config.saveRepo(repo, previous);
   await cli.response(pythonResult());
-  const oldAIHash = hash(f.config.value.ai);
+  const oldAIHash = f.config.aiHash();
   const profile = await selectAI(f.config, { ai: 'claude' });
   const proposal = await proposeConfiguration(f.config, repo, {
     profile,
@@ -235,9 +235,17 @@ test('setup は CLI を選んで新規 repo を検出し、既存設定は保持
     project: 'new',
     repos: ['acme/web'],
     ai: 'opencode',
+    aiModel: 'opencode-go/minimax-m3.1-flash',
     discord: false,
   });
   assert.equal(config.value.ai.profiles.author?.adapter, 'opencode');
+  assert.equal(config.value.ai.profiles.author?.model, 'opencode-go/minimax-m3.1-flash');
+  const loaded = await Config.load(root, false);
+  assert.equal(config.aiHash(), loaded.aiHash());
+  assert.equal(
+    config.runtimeHash(config.repository('web')),
+    loaded.runtimeHash(loaded.repository('web')),
+  );
   assert.deepEqual(
     (await config.repoConfig(config.repository('web'))).commands.test?.argv,
     pythonResult().commands[0]!.argv,
@@ -253,4 +261,37 @@ test('setup は CLI を選んで新規 repo を検出し、既存設定は保持
     (await config.repoConfig(config.repository('web'))).commands.test?.argv,
     redetected.commands[0]!.argv,
   );
+});
+
+test('旧 setup の保存済み提案はフィールド順だけの違いなら再検出なしで反映し、実際のモデル変更は拒否する', async (t) => {
+  const f = await fixture(),
+    cli = await fakeCLIs();
+  t.after(f.close);
+  t.after(cli.close);
+  const repo = f.config.repository('web');
+  await selectAI(f.config, { ai: 'opencode', aiModel: 'opencode-go/minimax-m3.1-flash' });
+  await f.config.save();
+  await cli.response(pythonResult());
+  const original = await proposeConfiguration(f.config, repo, {
+    profile: f.config.value.ai.profiles.author!,
+    git: f.git,
+  });
+  const legacy = { ...original, aiHash: hash(original.ai) };
+  assert.notEqual(legacy.aiHash, f.config.aiHash());
+  const file = path.join(f.config.dataDir, 'configure/web.json');
+  await writeFile(file, JSON.stringify(legacy));
+  await cli.behavior('fail'); // Applying the existing proposal must not call the LLM again.
+  await applyConfiguration(f.config, repo, f.git);
+  assert.deepEqual(
+    (await f.config.repoConfig(repo)).commands.test?.argv,
+    pythonResult().commands[0]!.argv,
+  );
+  const next = {
+    ...legacy,
+    previousHash: hash(await readFile(path.join(f.root, 'config', repo.config), 'utf8')),
+  };
+  await writeFile(file, JSON.stringify(next));
+  f.config.value.ai.profiles.author!.model = 'opencode-go/actually-changed';
+  await f.config.save();
+  await assert.rejects(applyConfiguration(f.config, repo, f.git), /プロジェクト設定/);
 });

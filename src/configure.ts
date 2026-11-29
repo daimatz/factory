@@ -228,7 +228,7 @@ export async function proposeConfiguration(
       repository: repo,
       sha: snapshot.sha,
       previousHash: hash(raw ?? ''),
-      aiHash: options.aiHash ?? hash(config.value.ai),
+      aiHash: options.aiHash ?? config.aiHash(),
       ai: structuredClone(config.value.ai),
       detection,
       snapshot,
@@ -267,10 +267,12 @@ export async function applyConfiguration(
     // Detection and interactive confirmation may take minutes; refresh the remote first.
     await git.clone(repo);
     const latest = await Config.load(config.root, false);
-    if (
-      hash(latest.repository(repo.alias)) !== hash(repo) ||
-      hash(latest.value.ai) !== proposal.aiHash
-    )
+    // Older setup proposals hashed the pre-serialization field order. Accept them only
+    // when that hash matches the saved AI snapshot and its normalized content is unchanged.
+    const sameAI =
+      latest.aiHash() === proposal.aiHash ||
+      (hash(proposal.ai) === proposal.aiHash && latest.aiHash(proposal.ai) === latest.aiHash());
+    if (hash(latest.repository(repo.alias)) !== hash(repo) || !sameAI)
       throw new UserError('検出時からプロジェクト設定が変更されています。再検出してください');
     const file = inside(path.join(config.root, 'config'), repo.config);
     const previous = await readOptional(file);
@@ -336,7 +338,7 @@ export async function configureRepository(
       );
     return applyConfiguration(config, repo, git);
   }
-  const aiHash = hash(config.value.ai);
+  const aiHash = config.aiHash();
   const profile = await selectAI(config, options);
   await git.clone(repo);
   const proposal = await proposeConfiguration(config, repo, {

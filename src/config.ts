@@ -317,9 +317,13 @@ export class Config {
   repoDir(repo: Repository) {
     return inside(this.root, path.join(this.value.server.repositories_dir, repo.alias));
   }
+  aiHash(value = this.value.ai) {
+    // Schema parsing restores field order after model selection or a YAML reload.
+    return hash(projectSchema.shape.ai.parse(value));
+  }
   runtimeHash(repo: Repository) {
     return hash({
-      ai: this.value.ai,
+      ai: projectSchema.shape.ai.parse(this.value.ai),
       environment: this.value.environment,
       repo: { github: repo.github, base_branch: repo.base_branch },
       references: this.value.repositories.map((r) => ({
