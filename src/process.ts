@@ -1,9 +1,10 @@
 import { spawn } from 'node:child_process';
-import { mkdir, writeFile, open, readFile, unlink } from 'node:fs/promises';
+import { mkdir, open, readFile, unlink } from 'node:fs/promises';
 import { mkdirSync, writeFileSync, readFileSync, unlinkSync } from 'node:fs';
 import { readdir } from 'node:fs/promises';
+import { StringDecoder } from 'node:string_decoder';
 import path from 'node:path';
-import { processEnv, redact, UserError } from './util.js';
+import { atomicWrite, errorMessage, processEnv, redact, redactPartial, UserError } from './util.js';
 
 export interface ProcessResult {
   code: number;
@@ -23,6 +24,29 @@ function bootId() {
     return readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
   } catch {
     return undefined;
+  }
+}
+async function processTree(
+  pid: number,
+  remaining = { count: 64 },
+): Promise<{ pid: number; name: string; state: string }[]> {
+  if (process.platform !== 'linux' || remaining.count-- <= 0) return [];
+  try {
+    const stat = await readFile(`/proc/${pid}/stat`, 'utf8');
+    const end = stat.lastIndexOf(')');
+    const result = [
+      {
+        pid,
+        name: stat.slice(stat.indexOf('(') + 1, end),
+        state: stat.slice(end + 2).split(' ')[0]!,
+      },
+    ];
+    const children = await readFile(`/proc/${pid}/task/${pid}/children`, 'utf8').catch(() => '');
+    for (const child of children.trim().split(/\s+/).filter(Boolean))
+      result.push(...(await processTree(Number(child), remaining)));
+    return result;
+  } catch {
+    return [];
   }
 }
 export async function stopInterruptedProcesses(logDir: string) {
@@ -59,16 +83,19 @@ export async function run(
     signal?: AbortSignal;
     log?: string;
     maxOutputBytes?: number;
-    // Keep the controlling terminal for a sudo supervisor (which forwards signals).
+    // Keep the controlling terminal for sudo authentication, but close command stdin.
+    // Installers must not inherit readline's terminal and wait for hidden input.
     terminal?: boolean;
+    progress?: string;
   } = {},
 ): Promise<ProcessResult> {
   if (options.signal?.aborted) throw new UserError('処理は停止されました');
+  if (options.log) await atomicWrite(options.log, '');
   const started = Date.now();
   const child = spawn(argv[0]!, argv.slice(1), {
     cwd: options.cwd,
     env: options.env ?? processEnv(),
-    stdio: [options.terminal ? 'inherit' : 'pipe', 'pipe', 'pipe'],
+    stdio: ['pipe', 'pipe', 'pipe'],
     detached: !options.terminal && process.platform !== 'win32',
   });
   const processFile = options.log ? options.log + '.process.json' : undefined;
@@ -91,6 +118,12 @@ export async function run(
     stderr = '',
     timeout = false,
     overflow = false;
+  const outDecoder = new StringDecoder('utf8'),
+    errDecoder = new StringDecoder('utf8');
+  let outputVersion = 0,
+    loggedVersion = 0;
+  let latestKind: 'out' | 'err' = 'out';
+  let logWrite: Promise<void> | undefined, logError: unknown;
   let kill: NodeJS.Timeout | undefined;
   const stop = () => {
     if (child.pid) {
@@ -129,34 +162,96 @@ export async function run(
       stop();
       return;
     }
-    if (kind === 'out') stdout += data.toString();
-    else stderr += data.toString();
+    if (kind === 'out') stdout += outDecoder.write(data);
+    else stderr += errDecoder.write(data);
+    latestKind = kind;
+    outputVersion++;
   };
   child.stdout!.on('data', (data) => collect('out', data));
   child.stderr!.on('data', (data) => collect('err', data));
   child.stdin?.on('error', () => {});
   child.stdin?.end(options.input);
-  let code: number;
+  const liveLog = options.log
+    ? setInterval(() => {
+        if (logWrite || loggedVersion === outputVersion) return;
+        loggedVersion = outputVersion;
+        logWrite = atomicWrite(options.log!, redactPartial(stdout) + '\n' + redactPartial(stderr))
+          .catch((error) => {
+            logError = error;
+            stop();
+          })
+          .finally(() => {
+            logWrite = undefined;
+          });
+      }, 1000)
+    : undefined;
+  let checking = false,
+    finished = false,
+    stoppedBefore = '',
+    lastProgress = started;
+  const progress = options.progress
+    ? setInterval(async () => {
+        if (checking || !child.pid) return;
+        checking = true;
+        try {
+          const tree = await processTree(child.pid);
+          if (finished) return;
+          const stopped = tree.filter((p) => p.state === 'T' || p.state === 't');
+          const state = stopped.map((p) => `${p.pid}:${p.name}`).join(', ');
+          if (state !== stoppedBefore || Date.now() - lastProgress >= 10000) {
+            lastProgress = Date.now();
+            const elapsed = Math.floor((Date.now() - started) / 1000);
+            process.stdout.write(
+              `${options.progress}: ${state ? `シグナルによる停止状態 (${state})` : `実行中 (PID ${child.pid})`}、経過 ${elapsed}秒 / 上限 ${options.timeout ?? 600}秒${options.log ? `、ログ: ${options.log}` : ''}\n`,
+            );
+            if (stoppedBefore && !state)
+              process.stdout.write(`${options.progress}: 停止状態が解除されました。\n`);
+            const latest = redactPartial(latestKind === 'err' ? stderr : stdout)
+              .trim()
+              .split(/[\r\n]/)
+              .at(-1);
+            if (latest) process.stdout.write(`最新出力: ${latest.slice(-240)}\n`);
+            stoppedBefore = state;
+          }
+        } catch {
+          // Progress reporting must not change the outcome of the running command.
+        } finally {
+          checking = false;
+        }
+      }, 1000)
+    : undefined;
+  let code = 130,
+    processError: unknown;
   try {
     code = await new Promise<number>((resolve, reject) => {
       child.on('error', reject);
       child.on('close', (c) => resolve(c ?? 130));
     });
+  } catch (error) {
+    processError = error;
+    stderr += errorMessage(error);
   } finally {
+    finished = true;
     clearTimeout(timer);
     clearTimeout(kill);
+    clearInterval(liveLog);
+    clearInterval(progress);
+    await logWrite;
     options.signal?.removeEventListener('abort', stop);
     if (processFile)
       try {
         unlinkSync(processFile);
       } catch {}
   }
-  if (timeout) stderr += '\n実行時間の上限に達しました';
+  stdout += outDecoder.end();
+  stderr += errDecoder.end();
+  if (timeout) stderr += `\n実行時間の上限に達しました (${options.timeout ?? 600}秒)`;
   if (overflow) stderr += '\n出力上限に達しました';
   if (options.log) {
-    await mkdir(path.dirname(options.log), { recursive: true });
-    await writeFile(options.log, redact(stdout + '\n' + stderr), { mode: 0o600 });
+    await atomicWrite(options.log, redactPartial(stdout) + '\n' + redactPartial(stderr));
   }
+  if (logError) throw logError;
+  if (processError) throw processError;
   if (options.signal?.aborted) throw new UserError('処理は停止されました');
   return {
     code: timeout || overflow ? 124 : code,

@@ -315,6 +315,7 @@ async function executePlan(
             timeout: cmd.timeout_seconds,
             signal,
             log,
+            progress: `${repo.alias} / repo install`,
             env: processEnv({
               ...(await profileEnvironment(latest, rc.environment.profile)),
               ...rc.environment.env,

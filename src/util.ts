@@ -51,6 +51,22 @@ export function redact(text: string): string {
   }
   return value.replace(/(https?:\/\/)[^/\s@]+:[^/\s@]+@/g, '$1[REDACTED]@');
 }
+// Live snapshots may end halfway through a secret; do not publish that prefix
+// while waiting for the rest of the process output.
+export function redactPartial(text: string): string {
+  let value = redact(text);
+  for (const [name, secret] of Object.entries(process.env)) {
+    if (!/TOKEN|SECRET|PASSWORD|API_KEY|PRIVATE_KEY/.test(name) || !secret || secret.length < 8)
+      continue;
+    for (let n = Math.min(value.length, secret.length - 1); n > 0; n--) {
+      if (value.endsWith(secret.slice(0, n))) {
+        value = value.slice(0, -n) + '[REDACTED]';
+        break;
+      }
+    }
+  }
+  return value.replace(/https?:\/\/[^/\s@]*:[^/\s@]*$/, '[REDACTED URL]');
+}
 export function processEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
   const result = { ...process.env };
   for (const name of Object.keys(result))

@@ -110,6 +110,7 @@ export async function applyHostDependencies(
         signal,
         log,
         terminal: sudo,
+        progress: `${group} / ${dependency.name}`,
       });
       if (installed.code !== 0)
         throw new UserError(
@@ -121,6 +122,7 @@ export async function applyHostDependencies(
           `導入後の確認に失敗しました: ${dependency.name}\n${redact((checked.stderr || checked.stdout).slice(-1200))}\nログ: ${log}`,
         );
       store.finishRun(id, 'completed', { group, dependency, log });
+      process.stdout.write(`${group} / ${dependency.name}: 導入・確認が完了しました\n`);
     } catch (e) {
       store.finishRun(id, 'failed', { group, dependency, log, error: redact(String(e)) });
       if (signal?.aborted) throw e;

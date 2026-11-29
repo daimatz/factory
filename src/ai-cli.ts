@@ -297,6 +297,7 @@ export async function runAIJSON(profile: AIProfile, input: JSONRun) {
         timeout: profile.timeout_seconds,
         signal: input.signal,
         log,
+        progress: input.mode === 'detect' ? 'AI による設定検出・修正案の生成' : undefined,
         env: processEnv(env),
       });
     } catch (error) {
