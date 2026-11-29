@@ -24,6 +24,8 @@ import {
 import { states } from './types.js';
 import { configureGitHubApp } from './github-setup.js';
 import { configureDiscord } from './discord-setup.js';
+import { checkAI, selectAI } from './ai-cli.js';
+import { proposeConfiguration, reviewConfiguration } from './configure.js';
 
 export function repoName(input: string): string {
   const name = input
@@ -34,38 +36,6 @@ export function repoName(input: string): string {
   if (!githubRepository.safeParse(name).success)
     throw new UserError(`GitHub の owner/repo を指定してください: ${input}`);
   return name;
-}
-export async function detectCommands(dir: string) {
-  const commands: Record<string, { argv: string[]; cwd: string; timeout_seconds: number }> = {};
-  const add = (name: string, argv: string[]) => {
-    commands[name] = { argv, cwd: '.', timeout_seconds: 900 };
-  };
-  const pkg = await readOptional(path.join(dir, 'package.json'));
-  if (pkg) {
-    const value = JSON.parse(pkg);
-    const hasLock = await readOptional(path.join(dir, 'package-lock.json'));
-    const yarn = await readOptional(path.join(dir, 'yarn.lock')),
-      pnpm = await readOptional(path.join(dir, 'pnpm-lock.yaml'));
-    const manager = pnpm ? 'pnpm' : yarn ? 'yarn' : 'npm';
-    add('install', [
-      manager,
-      ...(manager === 'npm'
-        ? [hasLock ? 'ci' : 'install']
-        : ['install', ...(pnpm ? ['--frozen-lockfile'] : [])]),
-    ]);
-    for (const name of ['build', 'test', 'lint'])
-      if (value.scripts?.[name] && !String(value.scripts[name]).includes('no test specified'))
-        add(name, [manager, 'run', name]);
-  } else if (await readOptional(path.join(dir, 'Cargo.toml'))) {
-    add('build', ['cargo', 'build', '--locked']);
-    add('test', ['cargo', 'test', '--locked']);
-  } else if (await readOptional(path.join(dir, 'go.mod'))) {
-    add('build', ['go', 'build', './...']);
-    add('test', ['go', 'test', './...']);
-  } else if (await readOptional(path.join(dir, 'pyproject.toml'))) {
-    add('install', ['python3', '-m', 'venv', '.venv']);
-  }
-  return commands;
 }
 export async function setup(
   root: string,
@@ -82,10 +52,20 @@ export async function setup(
     githubPort?: number;
     discordBot?: boolean;
     discordPort?: number;
+    ai?: string;
+    aiModel?: string;
+    redetect?: boolean;
+    hint?: string;
+    yes?: boolean;
   },
 ): Promise<Config> {
   if (options.githubApp && options.connect === false)
     throw new UserError('--github-app と --no-connect は同時に指定できません');
+  if (
+    options.connect === false &&
+    (options.ai || options.aiModel || options.redetect || options.hint)
+  )
+    throw new UserError('AI の選択・設定検出は --no-connect と同時に指定できません');
   if (options.discordBot && (options.connect === false || options.discord === false))
     throw new UserError('--discord-bot は --no-connect / --no-discord と同時に指定できません');
   if (options.discordBot && (options.application || options.guild || options.channel))
@@ -93,7 +73,8 @@ export async function setup(
   await mkdir(root, { recursive: true });
   await Config.loadSecrets(root);
   let config: Config;
-  if (await readOptional(path.join(root, 'config/factory.yaml'))) config = await Config.load(root);
+  const fresh = !(await readOptional(path.join(root, 'config/factory.yaml')));
+  if (!fresh) config = await Config.load(root);
   else {
     if (options.restore) throw new UserError('復元する config/factory.yaml がありません');
     if (!options.project) throw new UserError('--project を指定してください');
@@ -126,6 +107,7 @@ export async function setup(
     config.value.repositories.push(repo);
     added.add(name);
   }
+  if (options.connect !== false) await selectAI(config, options, fresh);
   await config.initializeDirs();
   await config.save();
   await atomicWrite(
@@ -140,6 +122,7 @@ export async function setup(
   if (options.githubApp) await configureGitHubApp(config, options.githubPort);
   const github = new GitHub(config),
     git = new Git(config, github);
+  const detectionTargets: { repo: Repository; fresh: boolean }[] = [];
   for (const repo of config.value.repositories) {
     if (options.connect !== false) {
       const meta = await github.repo(repo.github);
@@ -156,15 +139,13 @@ export async function setup(
         await github.ensureLabel(repo.github, config.value.tickets.status_label_prefix + state);
     }
     if (!(await readOptional(inside(path.join(root, 'config'), repo.config)))) {
-      const commands = options.connect === false ? {} : await detectCommands(config.repoDir(repo));
-      await config.saveRepo(
-        repo,
-        repoSchema.parse({
-          version: 1,
-          commands,
-          verification: { required_commands: Object.keys(commands).filter((n) => n !== 'install') },
-        }),
-      );
+      await config.saveRepo(repo, repoSchema.parse({ version: 1 }));
+      if (options.connect !== false) detectionTargets.push({ repo, fresh: true });
+    } else if (
+      options.connect !== false &&
+      (options.redetect || !(await config.repoConfig(repo)).verification.required_commands.length)
+    ) {
+      detectionTargets.push({ repo, fresh: false });
     }
   }
   await config.save();
@@ -221,6 +202,20 @@ export async function setup(
   } finally {
     store.close();
   }
+  let pending = false;
+  for (const { repo, fresh: newRepo } of detectionTargets) {
+    const proposal = await proposeConfiguration(config, repo, {
+      profile: config.value.ai.profiles.author!,
+      hint: options.hint,
+      git,
+    });
+    if (!(await reviewConfiguration(config, repo, proposal, options.yes || newRepo, git)))
+      pending = true;
+  }
+  if (pending)
+    throw new UserError(
+      '未反映の設定案があります。表示された factory configure <repo> --apply で反映してください',
+    );
   if (options.discordBot) await configureDiscord(config, options.discordPort);
   return config;
 }
@@ -263,10 +258,7 @@ async function doctorChecks(
     return '環境定義と一致';
   });
   await check('AI', async () => {
-    for (const [name, p] of Object.entries(config.value.ai.profiles)) {
-      if (p.adapter === 'codex') await checked(['codex', '--version']);
-      else if (!p.argv?.length) throw new UserError(`${name} の argv が未設定`);
-    }
+    for (const p of Object.values(config.value.ai.profiles)) await checkAI(p);
     return '実行コマンド設定を確認（認証・AI 呼び出しは未検証）';
   });
   if (config.value.discord.enabled)
