@@ -280,7 +280,7 @@ test('無変更保存は SQLite を書き込まず、TTL は未配信・監査�
   assert.equal(f.store.operation('button'), undefined);
 });
 
-test('AI 差分の上限超過は切り捨てず AI 呼び出し・費用計上前に停止する', async (t) => {
+test('AI 差分の上限超過は切り捨てず AI 呼び出し前に停止する', async (t) => {
   const f = await fixture();
   t.after(() => f.close());
   const repo = f.config.value.repositories[0]!,
@@ -289,13 +289,11 @@ test('AI 差分の上限超過は切り捨てず AI 呼び出し・費用計上�
   await f.config.saveRepo(repo, rc);
   const task = await f.service.start('web#1');
   await advance(f, task.id, 'design_reviewing');
-  const cost = f.store.task(task.id).costUsd,
-    calls = f.agent.calls.length;
+  const calls = f.agent.calls.length;
   await f.engine.tick();
   assert.equal(f.store.task(task.id).state, 'blocked');
   assert.match(f.store.task(task.id).reason, /サイズ上限|バイト上限/);
   assert.equal(f.agent.calls.length, calls);
-  assert.equal(f.store.task(task.id).costUsd, cost);
   const dir = path.join(f.config.workspacesDir, task.design.workspace),
     base = f.store.task(task.id).design.baseSha;
   await assert.rejects(

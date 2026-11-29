@@ -198,7 +198,6 @@ export class Service {
       design: newRevision(id, 'design'),
       implementation: newRevision(id, 'implementation'),
       activeMilliseconds: 0,
-      costUsd: 0,
       runs: 0,
       recovery: prior || recovery,
     };

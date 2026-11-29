@@ -303,9 +303,6 @@ export class Engine {
     const model = { profile: profileName, adapter: profile.adapter, model: profile.model ?? null };
     if (task.activeMilliseconds >= task.config.limits.max_active_minutes_per_task * 60000)
       throw new UserError('Task の実行時間上限に達しました');
-    // CLI adapters do not have reliable billing telemetry. Reserve a configured estimate before each call.
-    if (task.costUsd + profile.max_cost_usd > task.config.limits.max_ai_cost_usd_per_task)
-      throw new UserError('AI 予算の上限に達しました（プロファイル単価による予約）');
     const references = await this.git.referenceRepos(
       this.config.repository(task.repo),
       inside(this.config.workspacesDir, `${task.id}/references`),
@@ -321,7 +318,6 @@ export class Engine {
       environment: await this.config.environmentHash(),
       references,
     });
-    task.costUsd += profile.max_cost_usd;
     task.runs++;
     this.store.save(task);
     const started = Date.now(),
@@ -375,7 +371,6 @@ export class Engine {
         ...output,
         phase,
         ...model,
-        estimated_cost_usd: profile.max_cost_usd,
       });
       return output.result;
     } catch (e) {
@@ -383,7 +378,6 @@ export class Engine {
         phase,
         ...model,
         error: errorMessage(e),
-        estimated_cost_usd: profile.max_cost_usd,
       });
       throw e;
     } finally {
