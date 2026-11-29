@@ -263,11 +263,11 @@ factory setup --redetect
 
 新規 repo の設定は、必須検証が確定できた場合に保存します。既存設定への変更は、対話確認・`--apply`・`--yes` のいずれかで反映します。setup の再実行時も、必須検証が空なら再検出の対象になります。質問が残る場合や必須検証が決まらない場合は成功扱いにせず、`--hint` に補足して再検出します。
 
-設定案は `data/configure/<alias>.json` に保存し、反映前に元の設定と GitHub の最新の基準ブランチを照合します。検出後に変わっていれば再検出が必要です。同名コマンドの既存 `env` は保持し、確認画面では値を伏せます。`configure --ai` / `--ai-model` は反映時に `author` / `reviewer` も更新します。手動で追加した AI プロファイルや repo の割当は保持します。設計・承認・自動マージ・GitHub 必須チェックと VM の構築手順は検出対象に含めません。
+設定案は `data/configure/<alias>.json` に保存し、反映前に元の設定と GitHub の最新の基準ブランチを照合します。検出後に変わっていれば再検出が必要です。同名コマンドの既存 `env` は保持し、確認画面では値を伏せます。`configure --ai` / `--ai-model` は反映時に `author` / `reviewer` も更新します。手動で追加した AI プロファイルや repo の割当は保持します。設計・承認・自動マージ・GitHub 必須チェックは検出対象に含めません。既存の bootstrap・inventory・環境プロファイルを保持し、承認された VM 依存セットアップを別の項目として記録します。
 
 以前の版では `setup --ai-model` による設定の項目順の違いを、内容の変更と誤判定する不具合がありました。「検出時からプロジェクト設定が変更されています」で止まった場合、修正版に更新後、同じ `FACTORY_ROOT` で `factory configure <repo> --apply` を実行すると保存済みの案を利用できます。実際に設定や基準ブランチが変わった場合は引き続き再検出を求めます。
 
-保存後は `factory doctor --verify` で別の作業 clone にて実際のコマンドを実行します。Python の仮想環境・依存パッケージもそこで使用できるよう、`install` と `test` の実行環境を合わせます。VM に必要なランタイムは `environment.yaml` / bootstrap に記録してください。失敗した doctor は停止状態を維持するため、修正して成功したら `factory resume` します。起動済みのサービスは AI 設定変更後に再起動してください。
+保存後は `factory doctor --verify` で別の作業 clone にて実際のコマンドを実行します。Python の仮想環境・依存パッケージもそこで使用できるよう、`install` と `test` の実行環境を合わせます。VM の依存性は以下の確認付きセットアップで導入できます。手動管理するランタイムは従来どおり `environment.yaml` / bootstrap に記録できます。失敗した doctor は停止状態を維持するため、修正して成功したら `factory resume` します。起動済みのサービスは AI 設定変更後に再起動してください。
 
 手動での設定もできます。
 
@@ -309,6 +309,42 @@ argv はシェルを通しません。必要なら repo 内のスクリプトを
 `verification.github_timeout_seconds` は GitHub のマージ条件を待つ時間で、既定 3600 秒です。超過すると理由を表示して blocked にします。条件を解消して再開すると待機時間をリセットします。
 
 ブロッキング指摘を誤検出と判断した場合は、blocked の詳細画面で「指摘を例外として受容」を選び、根拠を入力できます。対象 SHA・レビュー内容・操作者を履歴に残し、別途人間の承認を要求します。その実装版は自動マージしません。未回答の質問・設計変更・受け入れ条件の未達は例外扱いにできません。
+
+## 依存性の検出と導入
+
+`setup` / `configure` は repo の資料に加え、VM の OS・CPU・PATH 上のコマンド名を LLM に渡します。言語・パッケージごとの導入方法を Factory の条件分岐で決めず、LLM が次を提案します。
+
+- VM の依存性: 名前・必要な理由、読み取り専用の確認コマンド、未導入時の導入コマンド、タイムアウト、管理者権限の要否。
+- repo の依存性: 仮想環境・ライブラリ・プロジェクト内の取得物などをまとめた `commands.install`。
+
+Python の有無や ffmpeg・フォントの有無など、コマンドで確認・導入できることは確認手順として返すよう依頼します。利用できる配布元が不明、認証が必要など、導入方法自体が未確定なら引き続き質問します。LLM の提案が実機で動くことは実行前には保証せず、導入後の確認と `doctor --verify` で確かめます。
+
+設定の反映後に、導入コマンド・実行場所・必要な権限を表示して実行を確認します。承認するまでは、提案された確認コマンドも実行しません。確認を断った場合と非対話実行では保存だけ行い、後から再開できます。
+
+```sh
+# 設定済みの repo でも、新しい依存検出を利用するには一度再検出する
+factory configure auto-tsume --ai opencode --ai-model opencode-go/minimax-m3.1-flash
+
+# 保存済みの手順を表示して確認し、導入を実行・再試行する
+factory deps auto-tsume
+
+# 非対話で設定の更新と導入を両方許可する
+factory configure auto-tsume --yes --install-deps
+
+# 保存済みの導入案だけを非対話で実行する
+factory deps auto-tsume --yes
+
+# 実際のビルド・テストを確認して再開する
+factory doctor --verify && factory resume
+```
+
+`setup` にも `--install-deps` を指定できます。`setup` / `configure` の `--yes` は設定保存だけの許可です。未反映の設定案には `configure <repo> --apply` を使い、その後に導入を確認します。既に設定があり未実行の導入案が残っていれば、`setup` の再実行でも導入を確認します。
+
+保存先は `config/dependencies/<alias>.yaml` です。確認中に案が変わった場合や、検出後に repo 設定・基準ブランチが変わった場合は実行を止めます。再試行は同じ案を使い、各確認コマンドが成功する依存性は導入をスキップします。VM の手順は Factory のルートで実行し、`requires_sudo: true` の `install_argv` 全体を sudo で昇格します。root で実行中なら sudo は挟みません。対話実行のパスワード入力は sudo が直接処理し、非対話実行は sudo の認証が必要なら失敗します。確認コマンドと repo の `install` は Factory を操作しているユーザーで実行します。
+
+実行時は開発処理を一時停止します。既存 Run が動いていれば停止を待ってから `factory deps` を再実行してください。失敗や中断では停止状態を維持し、ログを `data/logs/dependency-*.log` / `dependency-install-*.log` に残します。成功後も、それ以前から停止中だった場合は `factory resume` が必要です。repo の `install` は新しい作業 clone で実行するため、Task や `doctor --verify` でもそれぞれの clone に依存を導入します。
+
+承認した VM の手順は `config/environment.yaml` の `dependency_setups.<alias>` に保存します。`env apply` はこの承認済み手順を再実行し、未承認の `config/dependencies/` の案は実行しません。`env status` / `doctor` は承認済みの確認コマンドで利用可能性を確かめます。再構築には同じ OS とパッケージ配布元が必要です。配布元に依存する手順のため、将来の取得可能性や全パッケージの完全な版固定を保証するものではありません。
 
 ## 環境プロファイル
 

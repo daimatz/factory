@@ -56,6 +56,10 @@ factory doctor --verify && factory resume && factory serve
 
 `--ai claude` / `--ai opencode` も指定できます。初回に `--ai` を省略すると、利用可能な CLI が一つなら自動選択し、複数なら端末で選びます。LLM が README・言語設定・依存関係・CI を読み、根拠付きで install / build / test / lint と必須検証を提案します。新規 repo は確定できた設定を保存します。不明点がある場合は補足して再検出します。
 
+LLM は VM の OS・CPU・利用可能なコマンド名も参考に、必要なランタイムやシステムパッケージの確認・導入手順を提案します。**表示した手順の実行を承認すると**、不足する VM の依存性を導入し、専用の作業 clone で repo の `install` を実行します。管理者権限が必要な手順は明示し、必要に応じて sudo がパスワードを求めます。導入後の確認に失敗したら停止し、続きのコマンドは実行しません。
+
+保留した導入や失敗後の再試行は `factory deps <repo>` で行えます。LLM に再検出させる必要はありません。`setup` / `configure` の `--yes` は設定保存だけの許可で、導入も事前に許可する非対話実行では `--install-deps` を併用します。承認済みの VM 導入手順は環境定義に保存し、再構築時の `factory env apply` で使います。
+
 OpenCode の対話画面で選んだモデルは Factory に引き継がれません。OpenCode Go の MiniMax M3.1 Flash を使う場合は `--ai opencode --ai-model opencode-go/minimax-m3.1-flash` を指定します。別モデルの ID は `opencode models` で確認できます。[OpenCode のモデル設定とエラーの確認](docs/configuration.md#ai) を参照してください。
 
 **既存 repo の設定をやり直す場合**も、YAML を手で書く必要はありません。同じ `FACTORY_ROOT` で実行します。
@@ -88,7 +92,7 @@ Web からの repo 設定変更は既定で無効です。有効にする場合�
 
 接続情報なしで設定と UI を確認するには、`factory setup --project demo --no-connect --no-discord` と `factory serve` を実行します。外部サービスを使う処理には接続情報が必要です。
 
-setup は再実行できます。必須検証が設定済みの repo は保持し、未設定の repo は設定案を提示します。`setup --redetect` で設定済み repo も再検出できます。更新するのは実行コマンドと必須検証で、マージ・承認方針と VM の環境定義は保持します。`--root /path` または `FACTORY_ROOT` でデータ保存先を変更できます。
+setup は再実行できます。必須検証が設定済みの repo は保持し、未設定の repo は設定案を提示します。`setup --redetect` で設定済み repo も再検出できます。更新するのは実行コマンドと必須検証で、マージ・承認方針は保持します。VM の環境定義には、別途実行を承認した依存セットアップだけを追加・更新します。`--root /path` または `FACTORY_ROOT` でデータ保存先を変更できます。
 
 ## 依頼からマージまで
 
