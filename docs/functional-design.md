@@ -123,7 +123,7 @@ Factory の作業ルートは既定で `~/factory/` とし、各コマンドは�
 
 setup を終えて serve を起動すると Web UI に登録 repo と Issue が並び、Discord／Web UI から依頼できる。GitHub で読み取りだけが可能な接続の場合はコード・Issue の閲覧が可能と表示し、Issue 作成・更新や PR 操作に必要な接続設定が整うまで開発依頼の実行を待機させる。Issues が無効な repo は理由を表示して準備中とし、利用者が有効化するまでチケット登録を待つ。
 
-`factory doctor` は設定、外部接続、clone 状態、VM に必要なツールとその版、環境定義との差、ブランチ保護との整合を診断する。`factory doctor --verify-commands` では Task 用と同様の checkout で依存導入・ビルド・テストを実行する。未検証の項目も結果に表示する。
+`factory doctor` は設定、外部接続、clone 状態、VM に必要なツールとその版、環境定義との差、ブランチ保護との整合を診断する。`factory doctor --verify` では Task 用と同様の checkout で依存導入・ビルド・テストを実行する。未検証の項目も結果に表示する。
 
 `factory serve` は Web UI、Discord Bot、ジョブ処理、GitHub 同期を起動し、アクセス URL と接続状態を表示する。未完了の repo は準備中として表示し、その repo の自動実行を止める。VM 再起動後も同じ作業ルートから起動すれば、設定と Task を引き継ぐ。常駐時には VM のサービス管理機能から同じコマンドを起動する。
 
@@ -176,7 +176,7 @@ VM は継続して使う開発環境とし、必要に応じて OS パッケー�
 ```sh
 factory env apply
 factory env status
-factory doctor --verify-commands
+factory doctor --verify
 ```
 
 構築手順には、導入元、解決済みの版、必要な設定、適用順、確認方法を含める。成功・失敗と適用前後のツールの版を記録する。再実行しても設定やインストールが重複しないようにし、途中で失敗した場合は未完了の手順を識別できるようにする。
@@ -193,7 +193,7 @@ repo 内の依存は lockfile と依存導入コマンドで再現し、VM 全�
 
 ```sh
 # /mnt/backup は VM 外に保存されるバックアップ先の例
-factory backup --output /mnt/backup/example.tar
+factory backup /mnt/backup/example.tar.gz
 factory resume
 ```
 
@@ -204,7 +204,7 @@ VM を入れ替えるときは、旧 VM の Factory を停止したうえで次�
 3. Discord、GitHub、AI の秘密情報を別途投入する。
 4. `factory env apply` で構築手順を適用し、パッケージ、ランタイム、サービス設定を再構築する。
 5. `factory setup --restore` で登録済み repo を再 clone・fetch し、Task に記録された SHA に作業ブランチと参照 repo を戻す。未 push・未 commit の成果物も復元し、復元を繰り返しても作業を重複適用・上書きしない。復元された設定を使い、初回の対話入力は繰り返さない。
-6. `factory doctor --verify-commands` で接続と開発環境を確認する。
+6. `factory doctor --verify` で接続と開発環境を確認する。
 7. `factory serve` で UI・Bot と同期処理を起動する。自動実行を停止した状態で GitHub の最新状態と照合し、内容を確認して `factory resume` で作業を再開する。
 
 `factory resume` はプロジェクト全体の処理停止を解除し、個別に停止・取消した Task までは再開しない。旧 VM と新 VM の両方で同じ Task を処理しないよう、切り替え時は旧 VM のプロセスと自動起動を停止する。

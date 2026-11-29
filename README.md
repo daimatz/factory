@@ -87,7 +87,7 @@ GitHub の App 情報が保存済みなら、途中で中断しても同じコ�
 
 Web からの repo 設定変更は既定で無効です。有効にする場合は `openssl rand -hex 32` で生成した値を `secrets.env` の `FACTORY_CONFIG_WRITE_TOKEN` に保存し、サーバーを再起動してください。設定画面で保存時にこのトークンを入力します。設定変更は VM 上の実行コマンドを変更できる権限なので、トークンは VM 管理者だけで管理し、SSH トンネルまたは HTTPS 経由で使用してください。
 
-待受先を変える場合は `factory serve --listen 0.0.0.0:8080 --public-url https://factory.example.com` のように通知リンクの URL も指定できます。
+待受先と通知リンクは `config/factory.yaml` の `server.listen` と `server.public_url` で設定します。
 
 接続情報なしで設定と UI を確認するには、`factory setup --project demo --no-connect` と `factory serve` を実行します。外部サービスを使う処理には接続情報が必要です。
 
@@ -126,7 +126,7 @@ factory env capture
 factory env apply
 
 # VM 外の保存先へバックアップする
-factory backup --output /mnt/backups/factory.tar.gz
+factory backup /mnt/backups/factory.tar.gz
 ```
 
 バックアップには設定、SQLite の整合したスナップショット、未 push commit と未 commit・未追跡の作業ファイルを含めます。認証情報や依存関係のキャッシュなどは除外します。バックアップ後は停止状態を維持します。運用を続ける場合は確認後に `factory resume` を実行してください。

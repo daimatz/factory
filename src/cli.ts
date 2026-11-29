@@ -96,11 +96,9 @@ program
 program
   .command('serve')
   .description('Web UI・Discord Bot・ワーカーを起動')
-  .option('--listen <host:port>')
-  .option('--public-url <url>', 'Issue・Discord のリンクに使う公開 URL')
-  .action(async (o) => {
+  .action(async () => {
     const config = await Config.load(root());
-    const address = serverOptions(config, o.listen, o.publicUrl);
+    const address = serverOptions(config);
     await config.initializeDirs();
     const store = new Store(path.join(config.dataDir, 'factory.sqlite'));
     let unlock: undefined | (() => Promise<void>);
@@ -195,12 +193,13 @@ env
   );
 program
   .command('backup')
-  .requiredOption('--output <archive.tar.gz>')
-  .action(async (o) =>
+  .description('設定・履歴・作業をバックアップ')
+  .argument('<archive.tar.gz>', 'VM 外の保存先')
+  .action(async (file) =>
     withStore(async (c, s) => {
-      await backup(c, s, o.output);
+      await backup(c, s, file);
       print(
-        `バックアップ: ${o.output}\n処理は停止中です。再開には factory resume を実行してください。`,
+        `バックアップ: ${file}\n処理は停止中です。再開には factory resume を実行してください。`,
       );
     }),
   );

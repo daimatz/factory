@@ -396,11 +396,15 @@ test('設定の repo 名・dotenv・公開 URL とプロセスロックを検証
   });
   await Config.loadSecrets(f.root);
   assert.equal(process.env.FACTORY_TEST_DOTENV, 'value with spaces');
-  serverOptions(f.config, '127.0.0.1:9000');
+  f.config.value.server.listen = '127.0.0.1:9000';
+  serverOptions(f.config);
   assert.equal(f.config.value.server.public_url, 'http://127.0.0.1:9000');
-  serverOptions(f.config, '0.0.0.0:9000', 'https://factory.example');
+  f.config.value.server.listen = '0.0.0.0:9000';
+  f.config.value.server.public_url = 'https://factory.example/';
+  serverOptions(f.config);
   assert.equal(f.config.value.server.public_url, 'https://factory.example');
-  serverOptions(f.config, '127.0.0.1:9001');
+  f.config.value.server.listen = '127.0.0.1:9001';
+  serverOptions(f.config);
   assert.equal(f.config.value.server.public_url, 'https://factory.example');
   const file = path.join(f.dir, 'lock');
   await writeFile(file, '123456789');

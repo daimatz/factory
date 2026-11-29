@@ -45,7 +45,7 @@ GitHub は polling モードでは既定 60 秒間隔、webhook モードでは�
 
 ## バックアップ・復元
 
-`factory backup --output /mnt/backups/factory.tar.gz` は処理を停止し、SQLite の `VACUUM INTO` スナップショットと作業 clone を保存します。clone は単独で履歴を持つため、未 push commit、未 commit、未追跡ファイルも保存できます。
+`factory backup /mnt/backups/factory.tar.gz` は処理を停止し、SQLite の `VACUUM INTO` スナップショットと作業 clone を保存します。clone は単独で履歴を持つため、未 push commit、未 commit、未追跡ファイルも保存できます。
 
 除外対象は `secrets/`、`secrets.env`、`.env*`（`.example` を除く）、`.pem` / `.key`、元の SQLite / WAL / SHM、ロック・一時ファイル、`node_modules` / `.venv` / キャッシュ、再取得可能な `repositories/` です。秘密情報は別の方法で保管します。任意のファイル名や過去の Git commit にある秘密情報まで自動除去する機能はありません。
 
