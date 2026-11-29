@@ -89,6 +89,7 @@ export class Agent implements AgentPort {
             input.review
               ? 'Review the design approach first. In the summary give a verdict on whether it achieves the requested outcome, assigns responsibilities to the right components and preserves the required behavior end to end. Compare with a simpler approach supported by the repository when one exists. If several symptoms come from the same design decision, raise one blocking finding about that decision, state what must hold, and cite representative failures. Request a revised approach when needed. Then assess independent blockers. Defer implementation details unless they are necessary to establish feasibility, safety or an acceptance criterion.'
               : 'State the required outcomes, ownership of state and decisions, and what must remain true during operation and recovery. Prefer the simplest approach that fits the repository. When earlier findings expose a shared flaw in the approach, reconsider the approach before adding more mechanisms.',
+            'Read the relevant repository architecture and operations documentation. Use the existing deployment topology, operational permissions and trust boundaries as the baseline. Treat extra hosts, services, privilege tiers or approval systems as scope changes; recommend them only when a stated requirement cannot be met within the existing deployment, and explain the conflict.',
           ]
         : []),
       ...(input.review && previous
