@@ -97,7 +97,8 @@ export function detectedConfig(
 ) {
   const old = config.validateRepoConfig(previous);
   const commands: typeof old.commands = {};
-  const evidence = new Set(snapshot.files.map((f) => f.path));
+  // The LLM chooses project-specific commands; evidence is an explanation for the operator.
+  // Validate the executable configuration here, not the wording of its citations.
   for (const command of detection.commands) {
     if (commands[command.name])
       throw new UserError(`検出結果のコマンド名が重複しています: ${command.name}`);
@@ -109,8 +110,6 @@ export function detectedConfig(
     const cwd = path.posix.normalize(command.cwd);
     if (cwd !== '.' && !snapshot.paths.some((file) => file.startsWith(cwd + '/')))
       throw new UserError(`検出結果の作業ディレクトリがありません: ${cwd}`);
-    if (command.evidence.some((e) => !evidence.has(e.path)))
-      throw new UserError(`検出結果の根拠ファイルを確認できません: ${command.name}`);
     commands[command.name] = {
       argv: command.argv,
       cwd,
@@ -201,7 +200,7 @@ export async function proposeConfiguration(
           'argv is passed directly without a shell. Use an existing project script when multiple install steps are needed; if an explicit shell is necessary, put it in argv and explain it. Do not include secrets, interactive commands, global/sudo installs, deployments, pushes or destructive cleanup.',
           'Use the project documented package manager and Python environment. Creating a venv alone does not install dependencies. Keep installer and tests on the same interpreter. If CI defines an actionable test command, use it. required_commands must refer to commands, excluding install.',
           'Only the command named install is automatically run before verification. For multiple packages, combine dependency installation in that single command using an existing script or explicit shell. required_commands are then executed in the listed order.',
-          'Do not invent success-only checks when tests are unknown. Return questions for missing requirements or ambiguity. Cite exact evidence paths for every command. notes must cover runtime prerequisites and any omitted evidence. Existing merge/review/design policy is outside your scope.',
+          'Do not invent success-only checks when tests are unknown. Return questions for missing requirements or ambiguity. Explain the evidence for every command for human review; distinguish supplied file contents, references in those files, and user hints. Do not claim to have read files whose contents were not supplied. notes must cover runtime prerequisites and any omitted evidence. Existing merge/review/design policy is outside your scope.',
           JSON.stringify({
             repository: repo.github,
             user_hint: options.hint ?? '',

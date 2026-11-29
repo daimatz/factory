@@ -148,7 +148,7 @@ test('複数言語・サブディレクトリ・大きな lockfile を扱い、�
   assert.equal(next.commands.test_web?.cwd, 'web');
 });
 
-test('不明点・未定義検証・不正な cwd・根拠のない設定は自動反映しない', async (t) => {
+test('不明点・未定義検証・不正な cwd・不正な argv は自動反映しない', async (t) => {
   const f = await fixture(),
     cli = await fakeCLIs();
   t.after(f.close);
@@ -171,7 +171,6 @@ test('不明点・未定義検証・不正な cwd・根拠のない設定は自�
     { cwd: '../../outside' },
     { cwd: '/tmp' },
     { cwd: 'missing' },
-    { evidence: [{ path: 'imaginary.toml', reason: 'invented' }] },
     { argv: [] },
   ]) {
     await cli.response({
@@ -184,6 +183,45 @@ test('不明点・未定義検証・不正な cwd・根拠のない設定は自�
   await assert.rejects(proposeConfiguration(f.config, repo, options), /未定義/);
   assert.equal(await readFile(file, 'utf8'), original);
   assert.equal(await readOptional(path.join(f.config.dataDir, 'configure/web.json')), undefined);
+});
+
+test('LLM が選んだ独自のビルドコマンドは根拠ファイル名の一致を要求せず保存する', async (t) => {
+  const f = await fixture(),
+    cli = await fakeCLIs();
+  t.after(f.close);
+  t.after(cli.close);
+  const repo = f.config.repository('web');
+  await projectFiles(f, {
+    'README.md':
+      '# Build\nproject-builder bundle --config build/recipe.toml\npython -m pytest -v tests\n',
+    'build/recipe.toml': 'target = "release"\n',
+  });
+  const build = {
+    name: 'build',
+    argv: ['project-builder', 'bundle', '--config', 'build/recipe.toml'],
+    cwd: '.',
+    timeout_seconds: 600,
+    evidence: [
+      { path: './README.md:2', reason: 'README にプロジェクト独自のビルド手順がある' },
+      { path: 'build/recipe.toml', reason: 'README のコマンドが参照する設定ファイル' },
+    ],
+  };
+  const response = {
+    ...pythonResult(),
+    commands: [build, ...pythonResult().commands],
+    required_commands: ['build', 'test'],
+  };
+  await cli.response(response);
+  const proposal = await proposeConfiguration(f.config, repo, {
+    profile: f.config.value.ai.profiles.author!,
+    git: f.git,
+  });
+  assert.ok(!proposal.snapshot.files.some((file) => file.path === 'build/recipe.toml'));
+  assert.deepEqual(proposal.detection.commands[0]?.evidence, build.evidence);
+  await applyConfiguration(f.config, repo, f.git);
+  const saved = await f.config.repoConfig(repo);
+  assert.deepEqual(saved.commands.build?.argv, build.argv);
+  assert.deepEqual(saved.verification.required_commands, ['build', 'test']);
 });
 
 test('提案後の手編集・基準ブランチ更新を検知し、古い設定案による上書きを拒否する', async (t) => {
