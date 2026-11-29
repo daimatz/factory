@@ -6,7 +6,7 @@ import { Store } from './store.js';
 import { GitHub } from './github.js';
 import { Comment, Issue, Phase, Revision, Task, terminal } from './types.js';
 import { hash, now, uid, UserError, errorMessage } from './util.js';
-import { reviewPassed } from './policy.js';
+import { reviewRequirementMet } from './policy.js';
 
 export function issueInputHash(
   issue: Issue,
@@ -424,11 +424,13 @@ export class Service {
             current.implementation.feedback = `以前の作業は ${old.workspace} に保持しています。新しい設計に合わせて必要な変更を取り込んでください。`;
             current.design = newRevision(id, 'design', current.design.number + 1);
           } else {
+            if (current.design.review) {
+              const { summary, questions, findings } = current.design.review;
+              current.design.feedback =
+                '前版の AI の所見\n' + JSON.stringify({ summary, questions, findings });
+            }
             delete current.design.review;
             delete current.design.approval;
-            current.design.feedback = designChanged
-              ? '設計 PR のコメントを反映してください'
-              : 'Issue が更新されました。設計と受け入れ条件を再確認してください';
           }
           delete current.implementation.approval;
           delete current.implementation.review;
@@ -479,6 +481,8 @@ export class Service {
       phase: Phase =
         task.state.includes('design') || !task.design.mergedSha ? 'design' : 'implementation';
     if (action === 'accept-findings') {
+      if (phase === 'design')
+        throw new UserError('設計への所見は GitHub の設計 PR で判断してください', 409);
       if (task.state !== 'blocked' || !input.message?.trim())
         throw new UserError('blocked のレビュー指摘に対する受容理由が必要です');
       const updated = await this.refresh(id),
@@ -503,7 +507,7 @@ export class Service {
         reason: input.message,
         at: now(),
       };
-      if (!reviewPassed(updated, phase))
+      if (!reviewRequirementMet(updated, phase))
         throw new UserError('受け入れ条件や未解決事項は例外扱いにできません');
       const approvalAfter = now();
       await this.github.ready(task.repo, pr);
@@ -512,8 +516,7 @@ export class Service {
         t.generation++;
         t[phase].exception = rev.exception;
         t[phase].approvalAfter = approvalAfter;
-        t.state =
-          phase === 'design' ? 'awaiting_design_approval' : 'awaiting_implementation_approval';
+        t.state = 'awaiting_implementation_approval';
         t.reason = '指摘の例外判断を記録しました。別途、人間の承認が必要です';
       });
       this.store.event(id, 'review_exception', JSON.stringify(rev.exception));
@@ -540,7 +543,7 @@ export class Service {
         input.sha !== pr.head.sha ||
         input.sha !== rev.sha ||
         input.inputHash !== updated.inputHash ||
-        !reviewPassed(updated, phase)
+        !reviewRequirementMet(updated, phase)
       )
         throw new UserError('承認対象が更新されました。最新の PR を確認してください', 409);
       if (!input.actor.trim()) throw new UserError('承認者名が必要です');
@@ -613,8 +616,15 @@ export class Service {
           t.runtimeHash !== this.config.runtimeHash(this.config.repository(t.repo));
         if ((t.state === 'clarifying' || t.previousState === 'clarifying') && !t.design.mergedSha)
           t.designClarificationAsked = true;
+        if (t.state === 'clarifying' && t.design.pr && reviewRequirementMet(t, 'design'))
+          t.previousState = 'design_reviewing';
         const repair = t[phase].reviewRepair;
-        if (t.state === 'blocked' && repair && repair.stalled >= t.config.review.max_fix_iterations)
+        if (
+          phase === 'implementation' &&
+          t.state === 'blocked' &&
+          repair &&
+          repair.stalled >= t.config.review.max_fix_iterations
+        )
           delete t[phase].reviewRepair;
         t.generation++;
         t.config = config;

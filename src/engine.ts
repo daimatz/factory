@@ -5,7 +5,7 @@ import { Config } from './config.js';
 import { environmentStatus, profileEnvironment } from './environment.js';
 import { Git } from './git.js';
 import { GitHubError } from './github.js';
-import { approved, autoMergeReasons, reviewPassed } from './policy.js';
+import { approved, autoMergeReasons, reviewRequirementMet } from './policy.js';
 import { run, stopInterruptedProcesses } from './process.js';
 import { newRevision, Service } from './service.js';
 import { Phase, Pull, State, Task, terminal } from './types.js';
@@ -229,6 +229,14 @@ export class Engine {
         this.save(task, 'designing', '設計を開始します');
         return;
       case 'designing':
+        // Older tasks may be queued for an AI-requested rewrite when upgraded.
+        if (
+          task.design.reviewRepair?.inputHash === task.inputHash &&
+          reviewRequirementMet(task, 'design')
+        ) {
+          this.save(task, 'design_reviewing', '設計と AI の所見を人間のレビューに渡します');
+          return;
+        }
         return this.author(task, 'design', signal);
       case 'design_reviewing':
         return this.review(task, 'design', signal);
@@ -595,8 +603,10 @@ export class Engine {
     }
     if (await this.git.dirty(dir))
       throw new UserError('レビュー前に未 commit の作業が残っています');
-    await this.github.draft(task.repo, pr);
-    const result = await this.executeAgent(task, phase, true, dir, signal);
+    const existing =
+      phase === 'design' && reviewRequirementMet(task, phase) ? revision.review : undefined;
+    if (!existing) await this.github.draft(task.repo, pr);
+    const result = existing ?? (await this.executeAgent(task, phase, true, dir, signal));
     await this.guard(task, signal);
     const fresh = await this.github.pull(task.repo, revision.pr!);
     if (fresh.head.sha !== revision.sha) throw new UserError('レビュー中に PR が更新されました');
@@ -606,14 +616,16 @@ export class Engine {
       baseSha: revision.baseSha,
       inputHash: task.inputHash,
     };
-    const passed = reviewPassed(task, phase);
+    if (phase === 'design' && !existing) this.store.save(task);
+    const passed = reviewRequirementMet(task, phase);
     const questions = result.questions.length
-      ? '\n\n### 人の判断が必要な事項\n\n' + result.questions.map((q) => '- ' + q).join('\n')
+      ? `\n\n### ${phase === 'design' ? '設計レビューで確認する事項' : '人の判断が必要な事項'}\n\n` +
+        result.questions.map((q) => '- ' + q).join('\n')
       : '';
     await this.github.reviewReport(
       task.repo,
       revision.pr!,
-      `## Factory AI レビュー\n\n${result.summary}\n\n${result.findings.map((f) => `- **${f.severity}** ${f.file}:${f.line} — ${f.message}`).join('\n') || 'コード・設計への指摘なし'}${questions}\n\n対象: \`${revision.sha}\``,
+      `## Factory AI レビュー\n\n${phase === 'design' ? '設計への所見です。採否と修正の要否は人間がこの PR で判断します。\n\n' : ''}${result.summary}\n\n${result.findings.map((f) => `- **${f.severity}** ${f.file}:${f.line} — ${f.message}`).join('\n') || 'コード・設計への指摘なし'}${questions}\n\n対象: \`${revision.sha}\``,
       `${task.id}:${phase}:review:${revision.sha}:${task.runs}`,
     );
     await this.github.status(
@@ -621,21 +633,14 @@ export class Engine {
       revision.sha!,
       'factory/ai-review',
       passed ? 'success' : 'failure',
-      passed ? 'AI レビュー完了' : '指摘または未解決事項があります',
+      phase === 'design'
+        ? 'AI の所見を記録しました。設計は人間が判断します'
+        : passed
+          ? 'AI レビュー完了'
+          : '指摘または未解決事項があります',
     );
-    if (!passed) {
-      if (phase === 'design' && result.questions.length) {
-        task.designClarificationAsked = true;
-        task.previousState = 'designing';
-        revision.feedback = '設計 PR で回答を求めた事項\n' + result.questions.join('\n');
-        this.save(
-          task,
-          'clarifying',
-          '設計 PR のコメントで回答してください\n\n' + result.questions.join('\n'),
-        );
-        return;
-      }
-      if (phase === 'implementation' && result.design_changed) {
+    if (phase === 'implementation' && !passed) {
+      if (result.design_changed) {
         await this.reviseDesign(task, result.summary);
         return;
       }
@@ -643,15 +648,12 @@ export class Engine {
         .filter((finding) => task.config.review.blocking_severities.includes(finding.severity))
         .map((finding) => `${finding.file}: ${finding.message}`);
       blockers.push(...result.questions);
-      if (result.design_changed) blockers.push('設計変更の要否を確認してください');
-      if (phase === 'implementation') {
-        if (!result.acceptance.length) blockers.push('受け入れ条件の検証結果がありません');
-        for (const criterion of result.acceptance)
-          if (!criterion.passed || !criterion.evidence.trim())
-            blockers.push(
-              `受け入れ条件「${criterion.criterion}」: ${criterion.evidence || '根拠なし'}`,
-            );
-      }
+      if (!result.acceptance.length) blockers.push('受け入れ条件の検証結果がありません');
+      for (const criterion of result.acceptance)
+        if (!criterion.passed || !criterion.evidence.trim())
+          blockers.push(
+            `受け入れ条件「${criterion.criterion}」: ${criterion.evidence || '根拠なし'}`,
+          );
       const prior = revision.reviewRepair;
       const previous = prior?.inputHash === task.inputHash ? prior : undefined;
       const tree = (await this.git.command(dir, ['rev-parse', 'HEAD^{tree}'], signal)).trim();
@@ -683,7 +685,7 @@ export class Engine {
       }
       this.save(
         task,
-        phase === 'design' ? 'designing' : 'implementing',
+        'implementing',
         progress
           ? '前回の指摘の解消を確認しました。残りの指摘を修正します'
           : 'AI レビューの指摘を修正します',
@@ -692,8 +694,6 @@ export class Engine {
     }
     await this.guard(task, signal);
     delete revision.reviewRepair;
-    revision.approvalAfter = now();
-    await this.github.ready(task.repo, fresh);
     if (phase === 'design') {
       await this.github.status(
         task.repo,
@@ -709,6 +709,10 @@ export class Engine {
         'pending',
         '人間の設計承認待ち',
       );
+    }
+    revision.approvalAfter = now();
+    await this.github.ready(task.repo, fresh);
+    if (phase === 'design') {
       this.save(
         task,
         'awaiting_design_approval',
@@ -846,8 +850,8 @@ export class Engine {
   private async waitApproval(task: Task, phase: Phase, signal: AbortSignal) {
     const pr = await this.currentPull(task, phase, signal);
     if (!pr) return;
-    if (await this.fixChecks(task, phase, signal)) return;
-    if (!reviewPassed(task, phase)) {
+    if (phase === 'implementation' && (await this.fixChecks(task, signal))) return;
+    if (!reviewRequirementMet(task, phase)) {
       this.save(
         task,
         phase === 'design' ? 'design_reviewing' : 'implementation_reviewing',
@@ -884,9 +888,9 @@ export class Engine {
     const pr = await this.currentPull(task, phase, signal);
     if (!pr) return;
     if (pr.draft) return;
-    if (await this.fixChecks(task, phase, signal)) return;
+    if (phase === 'implementation' && (await this.fixChecks(task, signal))) return;
     if (await this.humanChanges(task, phase, signal)) return;
-    if (!reviewPassed(task, phase)) throw new UserError('最新の AI レビューがありません');
+    if (!reviewRequirementMet(task, phase)) throw new UserError('最新の AI レビューがありません');
     let automatic = false;
     if (phase === 'design') {
       await this.checkDesignFiles(task, pr);
@@ -1062,8 +1066,8 @@ export class Engine {
       previousMode: base.get(f.previous_filename ?? f.filename),
     }));
   }
-  private async fixChecks(task: Task, phase: Phase, signal: AbortSignal) {
-    const revision = task[phase],
+  private async fixChecks(task: Task, signal: AbortSignal) {
+    const revision = task.implementation,
       failures = await this.github.checkFailures(task.repo, revision.sha!);
     if (!failures.length) return false;
     await this.guard(task, signal);
@@ -1080,11 +1084,7 @@ export class Engine {
       'exhausted'
     )
       throw new UserError('CI の修正回数上限に達しました: ' + failures.join('\n'));
-    this.save(
-      task,
-      phase === 'design' ? 'designing' : 'implementing',
-      'GitHub CI の失敗を修正します',
-    );
+    this.save(task, 'implementing', 'GitHub CI の失敗を修正します');
     return true;
   }
   private async humanChanges(task: Task, phase: Phase, signal: AbortSignal) {

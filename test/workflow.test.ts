@@ -169,26 +169,81 @@ test('人間のコメント内の Factory マーカーを理由に要件を無�
   assert.notEqual(changed.inputHash, task.inputHash);
   assert.equal(changed.state, 'designing');
 });
-test('AI 指摘を同じ PR で修正する', async (t) => {
+test('重大な AI 指摘がある設計も一度のレビューで人間に渡し、承認後に実装へ進む', async (t) => {
   const f = await fixture();
   t.after(() => f.close());
-  let first = true;
-  f.agent.hook = async (input) => {
-    if (input.review && first) {
-      first = false;
-      return {
-        ...result,
-        findings: [{ severity: 'high', file: 'README.md', line: 1, message: '要件が不足' }],
-      };
-    }
-    return undefined;
-  };
+  f.agent.hook = async (input) =>
+    input.review && input.phase === 'design'
+      ? {
+          ...result,
+          findings: [{ severity: 'high', file: 'README.md', line: 1, message: '要件が不足' }],
+          design_changed: true,
+        }
+      : undefined;
   const task = await f.service.start('web#1');
   const current = await advance(f, task.id, 'awaiting_design_approval');
+  f.github.checkFailures = async () => ['設計 CI が失敗'];
+  await f.engine.step(current, new AbortController().signal);
   assert.equal(current.design.reviewRepair, undefined);
-  assert.match(f.agent.calls[2]!.task.design.reviewRepair!.blockers[0]!, /要件が不足/);
+  assert.match(f.github.reports[0]!.body, /要件が不足/);
+  assert.equal(f.github.pullValues[0]?.draft, false);
   assert.equal(f.github.pullValues.length, 1);
-  assert.equal(f.agent.calls.length, 4);
+  assert.equal(f.agent.calls.length, 2);
+  assert.equal(f.store.task(task.id).state, 'awaiting_design_approval');
+  assert.equal(f.github.mergeCalls.length, 0);
+  await approve(f, current);
+  f.github.gateAllowed = false;
+  await f.engine.step(f.store.task(task.id), new AbortController().signal);
+  assert.equal(f.store.task(task.id).state, 'design_merging');
+  assert.equal(f.github.mergeCalls.length, 0);
+  f.github.gateAllowed = true;
+  await advance(f, task.id, 'implementing');
+  assert.equal(f.github.mergeCalls.length, 1);
+});
+
+test('設計レビューの掲載に失敗しても同じレビューを再利用する', async (t) => {
+  const f = await fixture();
+  t.after(f.close);
+  const task = await f.service.start('web#1');
+  const draft = await advance(f, task.id, 'design_reviewing');
+  const publish = f.github.reviewReport.bind(f.github);
+  f.github.reviewReport = async () => {
+    throw new Error('publication failed');
+  };
+  await assert.rejects(f.engine.step(draft, new AbortController().signal), /publication failed/);
+  assert.ok(f.store.task(task.id).design.review);
+  assert.equal(f.github.pullValues[0]?.draft, true);
+  f.github.reviewReport = publish;
+  await advance(f, task.id, 'awaiting_design_approval');
+  assert.equal(f.agent.calls.length, 2);
+  assert.equal(f.github.reports.length, 1);
+});
+
+test('旧版で AI の差し戻しを待っていた設計はその版のまま人間に渡す', async (t) => {
+  const f = await fixture();
+  t.after(f.close);
+  const task = await f.service.start('web#1');
+  const draft = await advance(f, task.id, 'design_reviewing');
+  f.store.change(task.id, (t) => {
+    t.state = 'designing';
+    t.design.review = {
+      ...result,
+      sha: draft.design.sha!,
+      baseSha: draft.design.baseSha,
+      inputHash: t.inputHash,
+    };
+    t.design.reviewRepair = {
+      sha: draft.design.sha!,
+      tree: 'old-tree',
+      inputHash: t.inputHash,
+      blockers: ['旧版の指摘'],
+      stalled: 1,
+    };
+  });
+  const handedOff = await advance(f, task.id, 'awaiting_design_approval');
+  assert.equal(handedOff.design.sha, draft.design.sha);
+  assert.equal(f.agent.calls.length, 1);
+  assert.equal(f.github.pullValues[0]?.draft, false);
 });
 
 test('修正で前の指摘が解消された間は、3 回を超えても同じ Draft PR を改善する', async (t) => {
@@ -196,10 +251,10 @@ test('修正で前の指摘が解消された間は、3 回を超えても同じ
   t.after(f.close);
   let reviews = 0;
   f.agent.hook = async (input) => {
-    if (!input.review) return;
+    if (!input.review || input.phase !== 'implementation') return;
     const ordinal = ++reviews;
     if (ordinal === 5) return result;
-    const previous = input.task.design.reviewRepair;
+    const previous = input.task.implementation.reviewRepair;
     if (ordinal > 1) {
       assert.equal(previous?.stalled, 0);
       assert.match(previous!.blockers[0]!, new RegExp(`指摘 ${ordinal - 1}$`));
@@ -213,10 +268,12 @@ test('修正で前の指摘が解消された間は、3 回を超えても同じ
     };
   };
   const task = await f.service.start('web#1');
-  const approvedVersion = await advance(f, task.id, 'awaiting_design_approval');
+  await approve(f, await advance(f, task.id, 'awaiting_design_approval'));
+  await advance(f, task.id, 'implementing');
+  const approvedVersion = await advance(f, task.id, 'awaiting_implementation_approval');
   assert.equal(reviews, 5);
-  assert.equal(f.github.pullValues.length, 1);
-  assert.equal(approvedVersion.design.approval, undefined);
+  assert.equal(f.github.pullValues.length, 2);
+  assert.equal(approvedVersion.implementation.approval, undefined);
 });
 
 test('同じ指摘が残る修正を上限で止め、再開時に進展をあらためて評価する', async (t) => {
@@ -224,7 +281,7 @@ test('同じ指摘が残る修正を上限で止め、再開時に進展をあ�
   t.after(f.close);
   let reviews = 0;
   f.agent.hook = async (input) => {
-    if (!input.review) return;
+    if (!input.review || input.phase !== 'implementation') return;
     if (++reviews === 5) return result;
     return {
       ...result,
@@ -235,15 +292,17 @@ test('同じ指摘が残る修正を上限で止め、再開時に進展をあ�
     };
   };
   const task = await f.service.start('web#1');
+  await approve(f, await advance(f, task.id, 'awaiting_design_approval'));
+  await advance(f, task.id, 'implementing');
   const blocked = await advance(f, task.id, 'blocked');
   assert.equal(reviews, 4);
-  assert.equal(blocked.design.reviewRepair?.stalled, 3);
+  assert.equal(blocked.implementation.reviewRepair?.stalled, 3);
   assert.match(blocked.reason, /指摘の解消を確認できませんでした/);
-  assert.equal(f.github.pullValues[0]?.draft, true);
+  assert.equal(f.github.pullValues[1]?.draft, true);
   const resumed = await f.service.action(task.id, 'resume', { actor: 'human' });
-  assert.equal(resumed.design.reviewRepair, undefined);
-  await advance(f, task.id, 'awaiting_design_approval');
-  assert.equal(f.github.pullValues.length, 1);
+  assert.equal(resumed.implementation.reviewRepair, undefined);
+  await advance(f, task.id, 'awaiting_implementation_approval');
+  assert.equal(f.github.pullValues.length, 2);
 });
 
 test('Issue の close は取消、reopen は確認待ちに戻す', async (t) => {

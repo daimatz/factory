@@ -57,9 +57,9 @@ test('レビューで本当に必要な判断は設計 PR で見え、回答・�
       ? { ...result, questions: [question] }
       : result;
   };
-  const waiting = await advance(f, task.id, 'clarifying');
+  const waiting = await advance(f, task.id, 'awaiting_design_approval');
   assert.ok(waiting.design.pr);
-  assert.match(f.github.reports[0].body, /人の判断が必要な事項/);
+  assert.match(f.github.reports[0].body, /設計レビューで確認する事項/);
   assert.ok(f.github.reports[0].body.includes(question));
   assert.equal(f.github.mergeCalls.length, 0);
   await assert.rejects(
@@ -68,7 +68,7 @@ test('レビューで本当に必要な判断は設計 PR で見え、回答・�
       sha: waiting.design.sha,
       inputHash: waiting.inputHash,
     }),
-    /承認待ちではありません/,
+    /GitHub の設計 PR/,
   );
 
   f.github.pullComments.set(waiting.design.pr!, [

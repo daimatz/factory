@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Config, projectSchema, repoSchema } from '../src/config.js';
 import { GitHub, GitHubError } from '../src/github.js';
-import { autoMergeReasons, reviewPassed } from '../src/policy.js';
+import { autoMergeReasons, reviewRequirementMet } from '../src/policy.js';
 import { fixture, advance, approve } from './helpers.js';
 import type { Pull } from '../src/types.js';
 
@@ -191,6 +191,6 @@ test('自動マージは危険パス・リネーム元・シンボリックリ�
   );
   assert.ok(autoMergeReasons(ready, [{ ...file, filename: 'docs/run.sh' }], env).length);
   ready.implementation.review!.sha = 'old';
-  assert.equal(reviewPassed(ready, 'implementation'), false);
+  assert.equal(reviewRequirementMet(ready, 'implementation'), false);
   assert.ok(autoMergeReasons(ready, [file], env).length);
 });

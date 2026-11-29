@@ -66,7 +66,10 @@ export class Agent implements AgentPort {
     signal: AbortSignal,
   ): Promise<AgentOutput> {
     const prior = input.task[input.phase].reviewRepair;
-    const previous = prior?.inputHash === input.task.inputHash ? prior : undefined;
+    const previous =
+      input.phase === 'implementation' && prior?.inputHash === input.task.inputHash
+        ? prior
+        : undefined;
     const schema = input.review && previous ? followUpReviewSchema : resultSchema;
     const prompt = [
       'You are a software factory worker. Follow repository AGENTS.md and README. Output only the required JSON object at the end.',
@@ -75,20 +78,20 @@ export class Agent implements AgentPort {
         ? 'REVIEW: inspect independently, do not modify files or execute package install scripts. Report actionable problems as findings. Assess each author question against the issue, answers and proposed design. Return only decisions that still require a human in questions. If a conservative, in-scope design can resolve a concern, explain it in a finding or the summary.'
         : input.phase === 'design'
           ? `DESIGN: investigate this issue and related repositories, write a Japanese Markdown design at ${input.designPath}. Only files under ${path.dirname(input.designPath)} may change. Include requirements, acceptance criteria, implementation plan, tests and compatibility. Record the proposed defaults and any assumptions in the design so a human can review them together. If a human decision remains, write as much of the safe design as possible and identify exactly what is pending. After an initial question round, deliver a reviewable proposal with the decisions still open.`
-          : `IMPLEMENT: implement the approved design at ${input.designPath}. Add meaningful tests. Stay within the approved design. If a design change is needed, set design_changed=true and explain. Do not declare success without evidence.`,
+          : `IMPLEMENT: implement the approved design at ${input.designPath}. Address prior blockers within the approved scope. Add meaningful tests. If a design change is needed, set design_changed=true and explain. Do not declare success without evidence.`,
       ...(input.review
         ? [
             'Cover the whole issue and affected behavior in one pass. Trace the end-to-end flow against the existing repository, including applicable failure, interruption, recovery, concurrency and compatibility cases. Look for interactions between components before finalizing the findings.',
             'Group findings with the same root cause. Reserve blocking severities for a concrete failure or unmet requirement in scope. Describe the triggering conditions, consequence, and what would satisfy the finding. Put preferences and speculative improvements in non-blocking findings.',
           ]
         : [
-            'Check the end-to-end proposal or implementation against the existing repository and its applicable failure and recovery paths before handing it off. Address all previous blockers together. Fix the underlying cause and check how the fix affects adjacent steps. Simplify the design within scope if separate fixes would introduce interacting mechanisms.',
+            'Check the end-to-end proposal or implementation against the existing repository and its applicable failure and recovery paths before handing it off. Consider how requested changes affect adjacent steps.',
           ]),
       ...(input.phase === 'design'
         ? [
             input.review
-              ? 'Review the design approach first. In the summary give a verdict on whether it achieves the requested outcome, assigns responsibilities to the right components and preserves the required behavior end to end. Compare with a simpler approach supported by the repository when one exists. If several symptoms come from the same design decision, raise one blocking finding about that decision, state what must hold, and cite representative failures. Request a revised approach when needed. Then assess independent blockers. Defer implementation details unless they are necessary to establish feasibility, safety or an acceptance criterion.'
-              : 'State the required outcomes, ownership of state and decisions, and what must remain true during operation and recovery. Prefer the simplest approach that fits the repository. When earlier findings expose a shared flaw in the approach, reconsider the approach before adding more mechanisms.',
+              ? 'Give the human reviewer an independent assessment of the approach, responsibilities, and expected behavior in normal operation and recovery. Group issues that share a cause. Lead with the few decisions that materially affect the requested outcome. Ground each material concern in a requirement, existing behavior, or a documented trust boundary. Leave the decision to revise or approve to the human reviewer.'
+              : 'State the required outcomes, ownership of state and decisions, and what must remain true during operation and recovery. Prefer the simplest approach that fits the repository. On revision, follow the requested human changes. Use earlier AI findings as context for human comments and decisions.',
             'Read the relevant repository architecture and operations documentation. Use the existing deployment topology, operational permissions and trust boundaries as the baseline. Treat extra hosts, services, privilege tiers or approval systems as scope changes; recommend them only when a stated requirement cannot be met within the existing deployment, and explain the conflict.',
           ]
         : []),

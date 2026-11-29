@@ -2,20 +2,23 @@ import { minimatch } from 'minimatch';
 import { Task, FileChange, Phase } from './types.js';
 import { hash } from './util.js';
 
-export function reviewPassed(task: Task, phase: Phase): boolean {
+export function reviewRequirementMet(task: Task, phase: Phase): boolean {
   const revision = task[phase],
     review = revision.review;
+  if (
+    !review ||
+    !revision.sha ||
+    review.sha !== revision.sha ||
+    review.inputHash !== task.inputHash ||
+    review.baseSha !== revision.baseSha
+  )
+    return false;
+  if (phase === 'design') return true;
   return (
-    !!review &&
-    !!revision.sha &&
-    review.sha === revision.sha &&
-    review.inputHash === task.inputHash &&
-    review.baseSha === revision.baseSha &&
     !review.design_changed &&
     review.questions.length === 0 &&
-    (phase !== 'implementation' ||
-      (review.acceptance.length > 0 &&
-        review.acceptance.every((c) => c.passed && c.evidence.trim()))) &&
+    review.acceptance.length > 0 &&
+    review.acceptance.every((c) => c.passed && c.evidence.trim()) &&
     (!review.findings.some((f) => task.config.review.blocking_severities.includes(f.severity)) ||
       (revision.exception?.sha === revision.sha && revision.exception.reviewHash === hash(review)))
   );
@@ -32,7 +35,8 @@ export function autoMergeReasons(task: Task, files: FileChange[], environment: s
   if (!auto.enabled) reasons.push('自動マージが無効です');
   if (!approved(task, 'design') || !task.design.mergedSha)
     reasons.push('設計の承認・マージが必要です');
-  if (!reviewPassed(task, 'implementation')) reasons.push('最新の AI レビューが完了していません');
+  if (!reviewRequirementMet(task, 'implementation'))
+    reasons.push('最新の AI レビューが完了していません');
   const review = task.implementation.review;
   if (!review || review.risk === 'unknown' || !auto.allowed_risks.includes(review.risk))
     reasons.push('変更リスクが自動マージの対象外です');

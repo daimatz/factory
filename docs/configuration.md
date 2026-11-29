@@ -86,7 +86,7 @@ Workflow ファイルの変更などには GitHub 側で追加権限が必要な
 
 GitHub の必須レビューには GitHub 上のレビューが必要です。Discord / Web UI の承認は Factory の承認として記録します。
 
-公開する commit status は `factory/ai-review`、`factory/verification`、`factory/design-approval`、`factory/implementation-approval`、`factory/policy` です。承認 status は対応する設計 / 実装フェーズだけで発行します。両方の PR に同じ承認 status を必須指定しないでください。policy は Factory 内部の条件で、GitHub の CI・レビュー条件も別に確認します。
+公開する commit status は `factory/ai-review`、`factory/verification`、`factory/design-approval`、`factory/implementation-approval`、`factory/policy` です。設計 PR の `factory/ai-review` は所見の記録が完了したことを示します。設計の採否は `factory/design-approval` に反映します。承認 status は対応する設計 / 実装フェーズだけで発行します。両方の PR に同じ承認 status を必須指定しないでください。policy は Factory 内部の条件で、GitHub の CI・レビュー条件も別に確認します。
 
 既定の `sync_mode: polling` は `poll_interval_seconds`（既定 60 秒）で同期し、Webhook 受付は無効です。Webhook を使う場合は `github.sync_mode: webhook`、署名用秘密値を設定し、`POST /webhooks/github` へ配信します。Issue / comment / PR / review / check / status のイベントを購読できます。署名・配信 ID を確認し、受信すると次の同期タイミング（通常 2 秒以内）に反映します。取りこぼしは `reconcile_interval_seconds`（既定 900 秒）で照合します。起動時は両方式とも同期します。実行中 Task の承認・副作用直前の照合は同期間隔とは別に実行します。受信には VM 側の HTTPS 経路が必要です。
 
@@ -295,11 +295,11 @@ limits:
 
 argv はシェルを通しません。必要なら repo 内のスクリプトを呼び出します。`cwd` は作業 clone 内、`env` はコマンド固有の環境変数です。`commands.install` は必須検証の前に実行します。コマンドが追跡対象ファイルや未除外の成果物を変更したままの場合、検証は停止します。
 
-`review.blocking_severities` の既定は critical / high / medium です。`review.max_fix_iterations` の既定は 3 です。AI レビューでは、前回の指摘の解消を確認できなかった修正がこの回数だけ連続すると停止します。成果物が変わり、レビューで前回の指摘の解消を根拠付きで確認できれば、連続回数をリセットします。`0` で自動修正を無効にします。検証・CI や AI の出力形式エラーからの修復は、レビューと別に修正回数を数えます。Task の実行時間上限は全工程に適用します。
+実装レビューで使う `review.blocking_severities` の既定は critical / high / medium です。`review.max_fix_iterations` の既定は 3 です。実装レビューでは、前回の指摘の解消を確認できなかった修正がこの回数だけ連続すると停止します。成果物が変わり、レビューで前回の指摘の解消を根拠付きで確認できれば、連続回数をリセットします。`0` で自動修正を無効にします。実装の検証・CI や AI の出力形式エラーからの修復は、レビューと別に修正回数を数えます。Task の実行時間上限は全工程に適用します。
 
 `verification.github_timeout_seconds` は GitHub のマージ条件を待つ時間で、既定 3600 秒です。超過すると理由を表示して blocked にします。条件を解消して再開すると待機時間をリセットします。
 
-ブロッキング指摘を誤検出と判断した場合は、blocked の詳細画面で「指摘を例外として受容」を選び、根拠を入力できます。対象 SHA・レビュー内容・操作者を履歴に残し、別途人間の承認を要求します。その実装版は自動マージしません。未回答の質問・設計変更・受け入れ条件の未達は例外扱いにできません。
+実装レビューのブロッキング指摘を誤検出と判断した場合は、blocked の詳細画面で「指摘を例外として受容」を選び、根拠を入力できます。対象 SHA・レビュー内容・操作者を履歴に残し、別途人間の承認を要求します。その実装版は自動マージしません。未回答の質問・設計変更・受け入れ条件の未達は例外扱いにできません。
 
 ## 依存性の検出と導入
 

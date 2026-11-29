@@ -228,11 +228,11 @@ test('command AI アダプターは stdin と構造化 JSON を処理しトー�
     else process.env.GITHUB_TOKEN = previous;
   }
 });
-test('設計の再レビューは方式の評価と前回の指摘を渡し、解消根拠を受け取る', async (t) => {
+test('実装の再レビューは前回の指摘を渡し、解消根拠を受け取る', async (t) => {
   const f = await fixture();
   t.after(f.close);
   const task = await f.service.start('web#1');
-  task.design.reviewRepair = {
+  task.implementation.reviewRepair = {
     sha: 'previous-sha',
     tree: 'previous-tree',
     inputHash: task.inputHash,
@@ -247,8 +247,7 @@ test('設計の再レビューは方式の評価と前回の指摘を渡し、�
 let prompt = '';
 for await (const chunk of process.stdin) prompt += chunk;
 const schema = JSON.parse(fs.readFileSync(process.env.FACTORY_SCHEMA_FILE, 'utf8'));
-if (!prompt.includes('Review the design approach first') ||
-    !prompt.includes('正常版に戻る条件が未定義') ||
+if (!prompt.includes('正常版に戻る条件が未定義') ||
     !schema.required.includes('resolved_blockers')) process.exit(2);
 console.log(JSON.stringify(${JSON.stringify({ ...result, resolved_blockers: [resolution] })}));`,
   );
@@ -256,7 +255,7 @@ console.log(JSON.stringify(${JSON.stringify({ ...result, resolved_blockers: [res
     { adapter: 'command', argv: [process.execPath, script], timeout_seconds: 10, max_cost_usd: 1 },
     {
       task,
-      phase: 'design',
+      phase: 'implementation',
       review: true,
       workspace: f.root,
       designPath: 'docs/design.md',
