@@ -38,7 +38,10 @@ export async function stopInterruptedProcesses(logDir: string) {
       processStart(record.pid) === record.start
     ) {
       try {
-        process.kill(-record.pid, 'SIGKILL');
+        process.kill(
+          record.detached === false ? record.pid : -record.pid,
+          record.detached === false ? 'SIGTERM' : 'SIGKILL',
+        );
       } catch (e) {
         if ((e as NodeJS.ErrnoException).code !== 'ESRCH') throw e;
       }
@@ -56,6 +59,8 @@ export async function run(
     signal?: AbortSignal;
     log?: string;
     maxOutputBytes?: number;
+    // Keep the controlling terminal for a sudo supervisor (which forwards signals).
+    terminal?: boolean;
   } = {},
 ): Promise<ProcessResult> {
   if (options.signal?.aborted) throw new UserError('処理は停止されました');
@@ -63,15 +68,20 @@ export async function run(
   const child = spawn(argv[0]!, argv.slice(1), {
     cwd: options.cwd,
     env: options.env ?? processEnv(),
-    stdio: ['pipe', 'pipe', 'pipe'],
-    detached: process.platform !== 'win32',
+    stdio: [options.terminal ? 'inherit' : 'pipe', 'pipe', 'pipe'],
+    detached: !options.terminal && process.platform !== 'win32',
   });
   const processFile = options.log ? options.log + '.process.json' : undefined;
   if (processFile && child.pid) {
     mkdirSync(path.dirname(processFile), { recursive: true });
     writeFileSync(
       processFile,
-      JSON.stringify({ pid: child.pid, start: processStart(child.pid), boot: bootId() }),
+      JSON.stringify({
+        pid: child.pid,
+        start: processStart(child.pid),
+        boot: bootId(),
+        detached: !options.terminal,
+      }),
       {
         mode: 0o600,
       },
@@ -85,12 +95,18 @@ export async function run(
   const stop = () => {
     if (child.pid) {
       try {
-        process.kill(process.platform === 'win32' ? child.pid : -child.pid, 'SIGTERM');
+        process.kill(
+          options.terminal || process.platform === 'win32' ? child.pid : -child.pid,
+          'SIGTERM',
+        );
       } catch {}
       if (!kill) {
         kill = setTimeout(() => {
           try {
-            process.kill(process.platform === 'win32' ? child.pid! : -child.pid!, 'SIGKILL');
+            process.kill(
+              options.terminal || process.platform === 'win32' ? child.pid! : -child.pid!,
+              'SIGKILL',
+            );
           } catch {}
         }, 1500);
         kill.unref();
@@ -116,10 +132,10 @@ export async function run(
     if (kind === 'out') stdout += data.toString();
     else stderr += data.toString();
   };
-  child.stdout.on('data', (data) => collect('out', data));
-  child.stderr.on('data', (data) => collect('err', data));
-  child.stdin.on('error', () => {});
-  child.stdin.end(options.input);
+  child.stdout!.on('data', (data) => collect('out', data));
+  child.stderr!.on('data', (data) => collect('err', data));
+  child.stdin?.on('error', () => {});
+  child.stdin?.end(options.input);
   let code: number;
   try {
     code = await new Promise<number>((resolve, reject) => {

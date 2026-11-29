@@ -7,6 +7,12 @@ import { Config } from './config.js';
 import { Store } from './store.js';
 import { checked, lock, run } from './process.js';
 import { atomicWrite, confined, errorMessage, inside, now, UserError } from './util.js';
+import {
+  applyHostDependencies,
+  checkDependency,
+  dependencySchema,
+  validateDependencies,
+} from './provision.js';
 
 export function osIdentity(source: string | { id: string; version_id: string }) {
   if (typeof source !== 'string') return source;
@@ -20,6 +26,7 @@ export function osIdentity(source: string | { id: string; version_id: string }) 
 }
 const environmentSchema = z.object({
   bootstrap: z.array(z.string().min(1)).default([]),
+  dependency_setups: z.record(z.string(), z.array(dependencySchema)).default({}),
   inventory: z
     .object({
       tools: z
@@ -125,16 +132,33 @@ export interface EnvironmentStatus {
   checks: { name: string; expected?: string; actual?: string; ok: boolean }[];
   error?: string;
 }
-export async function environmentStatus(config: Config, store: Store): Promise<EnvironmentStatus> {
+export async function environmentStatus(
+  config: Config,
+  store: Store,
+  signal?: AbortSignal,
+): Promise<EnvironmentStatus> {
   const definition = await config.environmentHash(),
     applied = store.get<string | undefined>('environment.applied', undefined);
   const env = await configYaml(
     inside(path.join(config.root, 'config'), config.value.environment.definition),
   );
   const checks: EnvironmentStatus['checks'] = [];
+  for (const [group, value] of Object.entries(env.dependency_setups ?? {}))
+    for (const dependency of validateDependencies(value)) {
+      try {
+        const result = await checkDependency(config, dependency, signal);
+        checks.push({
+          name: `${group} / ${dependency.name}`,
+          actual: (result.stdout || result.stderr).slice(-1200),
+          ok: result.code === 0,
+        });
+      } catch (e) {
+        checks.push({ name: `${group} / ${dependency.name}`, actual: errorMessage(e), ok: false });
+      }
+    }
   for (const item of env.inventory?.tools ?? []) {
     try {
-      const actual = await checked(item.argv, { cwd: config.root, timeout: 15 });
+      const actual = await checked(item.argv, { cwd: config.root, timeout: 15, signal });
       checks.push({ name: item.name, expected: item.version, actual, ok: actual === item.version });
     } catch (e) {
       checks.push({ name: item.name, expected: item.version, actual: errorMessage(e), ok: false });
@@ -196,42 +220,56 @@ export async function applyEnvironment(config: Config, store: Store): Promise<En
       throw new UserError(
         '実行中の Run が終了してから env apply を再実行してください。新規ジョブは停止しました',
       );
-    const env = parse(
-      await readFile(
-        inside(path.join(config.root, 'config'), config.value.environment.definition),
-        'utf8',
-      ),
-    );
-    const revision = await config.environmentHash();
-    environmentSchema.parse(env);
-    for (const script of env.bootstrap ?? []) {
-      const filename = await confined(path.join(config.root, 'config'), script),
-        id = store.run(null, 'environment', { script, revision });
-      const result = await run(['sh', filename], {
-        cwd: config.root,
-        timeout: 1800,
-        log: path.join(config.dataDir, 'logs', `environment-${id}.log`),
-      });
-      store.finishRun(id, result.code === 0 ? 'completed' : 'failed', {
-        script,
-        revision,
-        code: result.code,
-      });
-      if (result.code !== 0) throw new UserError(`環境構築に失敗しました: ${script}`);
-    }
-    const status = await environmentStatus(config, store);
-    if (status.checks.some((c) => !c.ok))
-      throw new UserError('構築後のツールの版が環境定義と一致しません');
-    if ((await config.environmentHash()) !== revision)
-      throw new UserError('適用中に環境定義が変わりました');
-    store.set('environment.applied', revision);
-    store.set('environment.applied_at', now());
-    store.event(null, 'environment', 'VM の環境定義を適用しました');
+    const status = await applyEnvironmentSteps(config, store);
     if (!wasPaused) store.set('paused', false);
-    return environmentStatus(config, store);
+    return status;
   } finally {
     await unlock();
   }
+}
+
+// Caller holds maintenance.lock and keeps the worker paused for the entire operation.
+export async function applyEnvironmentSteps(
+  config: Config,
+  store: Store,
+  signal?: AbortSignal,
+): Promise<EnvironmentStatus> {
+  const env = parse(
+    await readFile(
+      inside(path.join(config.root, 'config'), config.value.environment.definition),
+      'utf8',
+    ),
+  );
+  const revision = await config.environmentHash();
+  const validated = environmentSchema.parse(env);
+  for (const script of env.bootstrap ?? []) {
+    const filename = await confined(path.join(config.root, 'config'), script),
+      id = store.run(null, 'environment', { script, revision });
+    const result = await run(['sh', filename], {
+      cwd: config.root,
+      timeout: 1800,
+      signal,
+      log: path.join(config.dataDir, 'logs', `environment-${id}.log`),
+    });
+    store.finishRun(id, result.code === 0 ? 'completed' : 'failed', {
+      script,
+      revision,
+      code: result.code,
+    });
+    if (result.code !== 0) throw new UserError(`環境構築に失敗しました: ${script}`);
+  }
+  for (const [group, dependencies] of Object.entries(validated.dependency_setups))
+    await applyHostDependencies(config, store, group, dependencies, signal);
+  const status = await environmentStatus(config, store, signal);
+  if (signal?.aborted) throw new UserError('環境構築は停止されました');
+  if (status.checks.some((c) => !c.ok))
+    throw new UserError('構築後のツールの版が環境定義と一致しません');
+  if ((await config.environmentHash()) !== revision)
+    throw new UserError('適用中に環境定義が変わりました');
+  store.set('environment.applied', revision);
+  store.set('environment.applied_at', now());
+  store.event(null, 'environment', 'VM の環境定義を適用しました');
+  return { ...status, applied: revision, valid: true };
 }
 
 export async function profileEnvironment(

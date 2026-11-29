@@ -293,12 +293,37 @@ test('setup は CLI を選んで新規 repo を検出し、既存設定は保持
   await cli.behavior('');
   const redetected = pythonResult();
   redetected.commands[0]!.argv = ['python', '-m', 'pytest', '-q', 'tests'];
-  await cli.response(redetected);
+  const marker = path.join(root, 'runtime-ready');
+  await cli.response({
+    ...redetected,
+    dependencies: [
+      {
+        name: 'test runtime',
+        reason: 'CI prerequisite',
+        check_argv: [
+          process.execPath,
+          '-e',
+          `process.exit(require('node:fs').existsSync(${JSON.stringify(marker)}) ? 0 : 1)`,
+        ],
+        install_argv: [
+          process.execPath,
+          '-e',
+          `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'ready')`,
+        ],
+        timeout_seconds: 5,
+        requires_sudo: false,
+      },
+    ],
+  });
   await setup(root, { discord: false, redetect: true, yes: true });
   assert.deepEqual(
     (await config.repoConfig(config.repository('web'))).commands.test?.argv,
     redetected.commands[0]!.argv,
   );
+  await assert.rejects(access(marker)); // --yes does not authorize host installation.
+  await cli.behavior('fail');
+  await setup(root, { discord: false, installDeps: true }); // Retry the saved plan, no LLM call.
+  assert.equal(await readFile(marker, 'utf8'), 'ready');
 });
 
 test('旧 setup の保存済み提案はフィールド順だけの違いなら再検出なしで反映し、実際のモデル変更は拒否する', async (t) => {

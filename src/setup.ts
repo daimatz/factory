@@ -26,6 +26,7 @@ import { configureGitHubApp } from './github-setup.js';
 import { configureDiscord } from './discord-setup.js';
 import { checkAI, selectAI } from './ai-cli.js';
 import { proposeConfiguration, reviewConfiguration } from './configure.js';
+import { reviewDependencies } from './dependencies.js';
 
 export function repoName(input: string): string {
   const name = input
@@ -57,13 +58,14 @@ export async function setup(
     redetect?: boolean;
     hint?: string;
     yes?: boolean;
+    installDeps?: boolean;
   },
 ): Promise<Config> {
   if (options.githubApp && options.connect === false)
     throw new UserError('--github-app と --no-connect は同時に指定できません');
   if (
     options.connect === false &&
-    (options.ai || options.aiModel || options.redetect || options.hint)
+    (options.ai || options.aiModel || options.redetect || options.hint || options.installDeps)
   )
     throw new UserError('AI の選択・設定検出は --no-connect と同時に指定できません');
   if (options.discordBot && (options.connect === false || options.discord === false))
@@ -216,6 +218,13 @@ export async function setup(
     throw new UserError(
       '未反映の設定案があります。表示された factory configure <repo> --apply で反映してください',
     );
+  if (options.connect !== false && !options.restore)
+    for (const repo of config.value.repositories)
+      await reviewDependencies(config, repo, {
+        yes: options.installDeps,
+        git,
+        skipCompleted: true,
+      });
   if (options.discordBot) await configureDiscord(config, options.discordPort);
   return config;
 }

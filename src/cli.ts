@@ -16,6 +16,7 @@ import { errorMessage } from './util.js';
 import { serverOptions } from './server-options.js';
 import { configureDiscord } from './discord-setup.js';
 import { configureRepository } from './configure.js';
+import { reviewDependencies } from './dependencies.js';
 
 const program = new Command()
   .name('factory')
@@ -49,6 +50,7 @@ program
   .option('--redetect', '設定済み repo の実行コマンドも LLM で再検出')
   .option('--hint <text>', '設定検出への補足（テスト手順など）')
   .option('--yes', '検出した既存 repo の設定更新も反映')
+  .option('--install-deps', '表示した VM 依存の導入・repo の install の実行も許可')
   .option('--github-app', 'ブラウザーで専用 GitHub App を作成し、接続を自動設定')
   .option('--github-port <port>', 'GitHub セットアップ画面のローカルポート', Number, 8787)
   .option('--discord-bot', 'ブラウザーで Discord Bot の招待・接続を設定')
@@ -78,8 +80,18 @@ program
   .option('--hint <text>', 'README・CI にない手順や、検出への補足')
   .option('--apply', '保存済みの設定案を確認して反映')
   .option('--yes', '今回検出した設定を反映')
+  .option('--install-deps', '表示した VM 依存の導入・repo の install の実行も許可')
   .action(async (ref, o) => {
     await configureRepository(await Config.load(root()), ref, o);
+  });
+program
+  .command('deps')
+  .description('保存済みの依存セットアップ案を確認して実行・再試行')
+  .argument('<repo>', '登録済み repo の alias または owner/repo')
+  .option('--yes', '保存済みの依存セットアップ案の実行を許可')
+  .action(async (ref, o) => {
+    const config = await Config.load(root());
+    await reviewDependencies(config, config.repository(ref), { yes: o.yes, required: true });
   });
 program
   .command('doctor')
