@@ -249,6 +249,7 @@ test('実装中の設計変更は改訂設計と再承認を経て、新しい�
         ...result,
         design_changed: true,
         summary: '新しい要件を設計に反映する必要があります',
+        questions: ['新しい要件をどこまで取り込みますか'],
       };
     }
     return undefined;

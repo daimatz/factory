@@ -327,6 +327,7 @@ export class Engine {
     const started = Date.now(),
       before = await this.git.head(dir),
       beforeDirty = await this.git.dirty(dir);
+    const authorQuestions = task[phase].authorQuestions;
     try {
       const output = await this.agent.execute(
         {
@@ -347,6 +348,13 @@ export class Engine {
           workspace: dir,
           designPath: this.designPath(task),
           feedback: task[phase].feedback,
+          internalCommentIds: this.store.get<number[]>('internalcomments:' + task.issueId, []),
+          authorQuestions:
+            review &&
+            authorQuestions?.sha === before &&
+            authorQuestions.inputHash === task.inputHash
+              ? authorQuestions.items
+              : undefined,
           references,
           diff,
           verification: task.verification,
@@ -398,30 +406,33 @@ export class Engine {
     if (phase === 'implementation') await access(inside(dir, this.designPath(task)));
     const result = await this.executeAgent(task, phase, false, dir, signal);
     await this.guard(task, signal);
-    if (result.questions.length) {
-      task.previousState = phase === 'design' ? 'designing' : 'implementing';
-      this.save(task, 'clarifying', result.questions.join('\n'));
-      await this.internalComment(
-        task,
-        '確認事項\n\n' + result.questions.join('\n'),
-        `questions:${task.runs}`,
-      );
-      return;
-    }
     if (phase === 'implementation' && result.design_changed) {
-      return this.reviseDesign(task, result.summary);
+      return this.reviseDesign(task, [result.summary, ...result.questions].join('\n'));
     }
+    if (phase === 'implementation' && result.questions.length)
+      return this.askOnIssue(task, 'implementing', result.questions);
     const changes = await this.git.changes(dir, revision.baseSha);
     if (phase === 'design') {
-      if (!changes.includes(this.designPath(task)))
-        throw new RecoveryFailure(
-          '設計書が作成・更新されていません。指定された場所に設計書を作成してください',
-          'repair',
-        );
       if (changes.some((f) => !f.startsWith(task.config.design.directory.replace(/\/$/, '') + '/')))
         throw new UserError('設計 PR に許可された設計書以外の変更が含まれています');
-      const design = await readFile(inside(dir, this.designPath(task)), 'utf8');
-      if (design.trim().length < 100) throw new RecoveryFailure('設計書が不足しています', 'repair');
+      const design = changes.includes(this.designPath(task))
+        ? await confined(dir, this.designPath(task))
+            .then((filename) => readFile(filename, 'utf8'))
+            .catch((e) => {
+              if (e.code === 'ENOENT') return '';
+              throw e;
+            })
+        : '';
+      if (design.trim().length < 100) {
+        if (result.questions.length && !task.designClarificationAsked && !revision.pr) {
+          task.designClarificationAsked = true;
+          return this.askOnIssue(task, 'designing', result.questions);
+        }
+        throw new RecoveryFailure(
+          '設計書が不足しています。既存仕様と安全な前提で進められる範囲を設計書にまとめ、未確定の判断を明記してください',
+          'repair',
+        );
+      }
     } else if (!changes.length) throw new RecoveryFailure('実装差分がありません', 'repair');
     revision.sha = await this.git.commit(
       dir,
@@ -429,6 +440,13 @@ export class Engine {
       signal,
     );
     revision.approvalAfter = now();
+    if (phase === 'design' && result.questions.length)
+      revision.authorQuestions = {
+        sha: revision.sha,
+        inputHash: task.inputHash,
+        items: result.questions,
+      };
+    else delete revision.authorQuestions;
     delete revision.approval;
     delete revision.review;
     delete revision.exception;
@@ -469,6 +487,15 @@ export class Engine {
       task,
       phase === 'design' ? 'design_reviewing' : 'verifying',
       phase === 'design' ? '設計 PR を作成しました' : '実装 PR を作成しました',
+    );
+  }
+  private async askOnIssue(task: Task, state: 'designing' | 'implementing', questions: string[]) {
+    task.previousState = state;
+    this.save(task, 'clarifying', questions.join('\n'));
+    await this.internalComment(
+      task,
+      '確認事項\n\n' + questions.join('\n'),
+      `questions:${task.runs}`,
     );
   }
   private async reviseDesign(task: Task, reason: string) {
@@ -575,10 +602,13 @@ export class Engine {
       inputHash: task.inputHash,
     };
     const passed = reviewPassed(task, phase);
+    const questions = result.questions.length
+      ? '\n\n### 人の判断が必要な事項\n\n' + result.questions.map((q) => '- ' + q).join('\n')
+      : '';
     await this.github.reviewReport(
       task.repo,
       revision.pr!,
-      `## Factory AI レビュー\n\n${result.summary}\n\n${result.findings.map((f) => `- **${f.severity}** ${f.file}:${f.line} — ${f.message}`).join('\n') || 'ブロッキング指摘なし'}\n\n対象: \`${revision.sha}\``,
+      `## Factory AI レビュー\n\n${result.summary}\n\n${result.findings.map((f) => `- **${f.severity}** ${f.file}:${f.line} — ${f.message}`).join('\n') || 'コード・設計への指摘なし'}${questions}\n\n対象: \`${revision.sha}\``,
       `${task.id}:${phase}:review:${revision.sha}:${task.runs}`,
     );
     await this.github.status(
@@ -589,6 +619,17 @@ export class Engine {
       passed ? 'AI レビュー完了' : '指摘または未解決事項があります',
     );
     if (!passed) {
+      if (phase === 'design' && result.questions.length) {
+        task.designClarificationAsked = true;
+        task.previousState = 'designing';
+        this.save(
+          task,
+          'clarifying',
+          '設計 PR の確認事項に Issue・Web UI・Discord から回答してください\n\n' +
+            result.questions.join('\n'),
+        );
+        return;
+      }
       if (phase === 'implementation' && result.design_changed) {
         await this.reviseDesign(task, result.summary);
         return;

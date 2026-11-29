@@ -108,7 +108,7 @@ factory task list  # 個々のタスクをすべて確認する
 
 1. Web UI の「新しい依頼」、Discord の `/factory new repo:web request:利用手順を追加`、または `@Factory web 利用手順を追加` で依頼します。GitHub Issue を作成して Task を開始します。
 2. 既存の Issue には `factory:requested` ラベルを付けるか、`/factory start issue:web#42`、Web UI の「既存 Issue から開始」を使います。同じ Issue は同じ Task に対応します。
-3. Factory がコードと登録 repo を調査して設計 PR を作り、AI レビューします。質問には Task スレッドの `/factory reply`、Bot へのメンション、Web UI、Issue コメントから回答します。
+3. Factory がコードと登録 repo を調査して設計 PR を作り、AI レビューします。判断できる細部は前提を設計書に記録し、回答が必要な事項を案と一緒に提示します。質問には Task スレッドの `/factory reply`、Bot へのメンション、Web UI、Issue コメントから回答します。
 4. 設計 PR を読み、Discord / Web UI の「この版を承認」、または GitHub の人間の APPROVED レビューで承認します。設計がマージされるまで実装は始まりません。
 5. 実装 PR を作り、設定済みコマンドと AI レビューを実行します。検証・レビュー・CI の失敗には回数制限付きで修正を試みます。設計変更が必要なら設計へ戻ります。
 6. 実装 PR を承認するか、明示的に有効にした自動マージの条件を満たすとマージします。GitHub の必須レビュー・チェックも必要です。設計マージでは Issue を閉じず、実装完了時に閉じます。

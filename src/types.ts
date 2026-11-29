@@ -90,6 +90,7 @@ export interface Revision {
   review?: ReviewResult;
   approval?: { sha: string; inputHash: string; actor: string; source: string; at: string };
   feedback?: string;
+  authorQuestions?: { sha: string; inputHash: string; items: string[] };
   iterations: number;
   approvalAfter?: string;
   handledReviews?: string[];
@@ -105,6 +106,7 @@ export interface Task {
   inputHash: string;
   state: State;
   previousState?: State;
+  designClarificationAsked?: boolean;
   reason: string;
   createdAt: string;
   updatedAt: string;

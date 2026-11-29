@@ -350,7 +350,8 @@ export class Service {
         current.inputHash = inputHash;
         current.generation++;
         if (current.state === 'clarifying' && !current.design.mergedSha) {
-          current.state = current.previousState ?? 'designing';
+          current.designClarificationAsked = true;
+          current.state = 'designing';
           current.reason = '回答を受け付けました';
         } else if (!current.design.pr) {
           current.state = current.state === 'paused' ? 'paused' : 'designing';
@@ -539,6 +540,8 @@ export class Service {
         const changed =
           hash(policy(t.config)) !== hash(policy(config)) ||
           t.runtimeHash !== this.config.runtimeHash(this.config.repository(t.repo));
+        if ((t.state === 'clarifying' || t.previousState === 'clarifying') && !t.design.mergedSha)
+          t.designClarificationAsked = true;
         t.generation++;
         t.config = config;
         t.configHash = hash(config);
